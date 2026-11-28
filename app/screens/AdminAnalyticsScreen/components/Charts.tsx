@@ -1,7 +1,6 @@
 import React from 'react';
-import { View, Text, StyleSheet, Dimensions } from 'react-native';
+import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 interface BarChartProps {
     data: { label: string; value: number; color?: string }[];
@@ -22,6 +21,7 @@ export function BarChart({
     showValues = true,
     height = 200 
 }: BarChartProps) {
+    const { width: SCREEN_WIDTH } = useWindowDimensions();
     const maxValue = providedMax || Math.max(...data.map(d => d.value), 1);
     
     if (horizontal) {
@@ -114,6 +114,7 @@ interface LineChartProps {
 }
 
 export function LineChart({ data, title, colors, height = 180, color }: LineChartProps) {
+    const { width: SCREEN_WIDTH } = useWindowDimensions();
     const maxValue = Math.max(...data.map(d => d.value), 1);
     const minValue = Math.min(...data.map(d => d.value), 0);
     const range = maxValue - minValue || 1;

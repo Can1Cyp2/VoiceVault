@@ -6,11 +6,9 @@ import {
     TouchableOpacity,
     ScrollView,
     StyleSheet,
-    Dimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 interface AnalyticsModalProps {
     visible: boolean;

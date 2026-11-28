@@ -10,7 +10,7 @@ import {
   Easing,
   Alert,
   TextInput,
-  Dimensions,
+  useWindowDimensions,
   ScrollView,
 } from "react-native";
 import type { ScrollViewInstance } from "react-native";
@@ -22,22 +22,25 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../navigation/StackNavigator";
 import { useTheme } from "../../contexts/ThemeContext";
 
-// Get screen dimensions
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
-
-// Scaling utility functions with a cap to prevent oversized elements
-const scale = (size: number) => {
-  const scaled = (SCREEN_WIDTH / 375) * size;
-  return Math.min(scaled, size * 1.2);
+// Scaling utility functions with a cap to prevent oversized elements.
+// Built from the live window size (see useWindowDimensions in the component),
+// not a value frozen at module load.
+const makeScalers = (screenWidth: number, screenHeight: number) => {
+  const scale = (size: number) => {
+    const scaled = (screenWidth / 375) * size;
+    return Math.min(scaled, size * 1.2);
+  };
+  const verticalScale = (size: number) => {
+    const scaled = (screenHeight / 667) * size;
+    return Math.min(scaled, size * 1.2);
+  };
+  const moderateScale = (size: number, factor = 0.5) => {
+    const scaled = size + (scale(size) - size) * factor;
+    return Math.min(scaled, size * 1.2);
+  };
+  return { scale, verticalScale, moderateScale };
 };
-const verticalScale = (size: number) => {
-  const scaled = (SCREEN_HEIGHT / 667) * size;
-  return Math.min(scaled, size * 1.2);
-};
-const moderateScale = (size: number, factor = 0.5) => {
-  const scaled = size + (scale(size) - size) * factor;
-  return Math.min(scaled, size * 1.2);
-};
+type Scalers = ReturnType<typeof makeScalers>;
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
@@ -136,7 +139,13 @@ type MetronomeScreenProps = NativeStackScreenProps<RootStackParamList, "Metronom
 
 export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
   const { colors } = useTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const scalers = useMemo(() => makeScalers(screenWidth, screenHeight), [screenWidth, screenHeight]);
+  const { moderateScale } = scalers;
+  const styles = useMemo(
+    () => createStyles(colors, screenWidth, scalers),
+    [colors, screenWidth, scalers]
+  );
 
   const [bpm, setBpm] = useState(120);
   const [bpmInput, setBpmInput] = useState("120");
@@ -853,7 +862,11 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
   );
 }
 
-const createStyles = (colors: typeof import("../../styles/theme").LightColors) =>
+const createStyles = (
+  colors: typeof import("../../styles/theme").LightColors,
+  SCREEN_WIDTH: number,
+  { scale, verticalScale, moderateScale }: Scalers
+) =>
   StyleSheet.create({
     scrollView: {
       flex: 1,

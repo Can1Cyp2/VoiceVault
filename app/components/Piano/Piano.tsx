@@ -1,18 +1,14 @@
 
 // app/components/Piano/Piano.tsx
 import React, { useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, Dimensions, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, useWindowDimensions, TouchableOpacity } from 'react-native';
 import type { ScrollViewInstance } from 'react-native';
 import { Audio } from '../../util/audio';
 import { LightColors } from '../../styles/theme';
 import { getPianoAudioFile } from '../../util/pianoNotes';
 
 
-const { width } = Dimensions.get('window');
 const MAX_PIANO_WIDTH = 600; // Cap piano width for tablets
-const pianoWidth = Math.min(width, MAX_PIANO_WIDTH);
-const WHITE_KEY_WIDTH = pianoWidth / 15;
-const BLACK_KEY_WIDTH = WHITE_KEY_WIDTH * 0.6;
 
 const NOTES = [
   'C0', 'C#0', 'D0', 'D#0', 'E0', 'F0', 'F#0', 'G0', 'G#0', 'A0', 'A#0', 'B0',
@@ -32,6 +28,11 @@ const noteToValue = (note: string): number => {
 };
 
 const Piano = ({ vocalRange }: { vocalRange: string }) => {
+  // Live window width (not a module-level constant) so key sizes track the real screen.
+  const { width } = useWindowDimensions();
+  const pianoWidth = Math.min(width, MAX_PIANO_WIDTH);
+  const WHITE_KEY_WIDTH = pianoWidth / 15;
+  const BLACK_KEY_WIDTH = WHITE_KEY_WIDTH * 0.6;
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const hasScrolledRef = useRef(false);
   const soundRefs = useRef<Map<string, Audio.Sound[]>>(new Map());
@@ -168,7 +169,7 @@ const Piano = ({ vocalRange }: { vocalRange: string }) => {
             }}
             style={[
               styles.blackKey,
-              { left: (whiteKeyIndex - 0.5) * WHITE_KEY_WIDTH - BLACK_KEY_WIDTH / 2 },
+              { width: BLACK_KEY_WIDTH, left: (whiteKeyIndex - 0.5) * WHITE_KEY_WIDTH - BLACK_KEY_WIDTH / 2 },
               isLowNote && styles.highlightedBlackKey,
               isHighNote && styles.highlightedBlackKey,
             ]}
@@ -187,6 +188,7 @@ const Piano = ({ vocalRange }: { vocalRange: string }) => {
             }}
             style={[
               styles.whiteKey,
+              { width: WHITE_KEY_WIDTH },
               isLowNote && styles.highlightedWhiteKey,
               isHighNote && styles.highlightedWhiteKey,
             ]}
@@ -227,7 +229,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   whiteKey: {
-    width: WHITE_KEY_WIDTH,
     height: 150,
     backgroundColor: LightColors.backgroundCard,
     borderWidth: 1,
@@ -238,7 +239,6 @@ const styles = StyleSheet.create({
   },
   blackKey: {
     position: 'absolute',
-    width: BLACK_KEY_WIDTH,
     height: 90,
     backgroundColor: LightColors.textPrimary,
     zIndex: 1,

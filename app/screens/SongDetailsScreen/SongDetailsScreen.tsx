@@ -15,7 +15,6 @@ import {
   Keyboard,
   Platform,
   ScrollView,
-  Dimensions,
   Linking,
 } from "react-native";
 import { Audio } from "../../util/audio";
@@ -47,7 +46,6 @@ import { FeaturedInfo, voiceTypeHighlights } from "../../util/featuredSongs";
 import { fetchSongMetadata, SongMetadata } from "../../util/songMetadata";
 import { goToStackScreen, isSameArtist } from "../../navigation/stackNav";
 
-const { width } = Dimensions.get('window');
 
 // SongDetailsScreen component:
 // Displays details of a song, including vocal range and options to save it to a list.

@@ -15,6 +15,7 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../navigation/StackNavigator";
 import { Ionicons } from "@expo/vector-icons";
 import { Image as ExpoImage } from "expo-image";
+import Constants from "expo-constants";
 import LoginModal from "../LoginScreen/LoginModal";
 import SignupModal from "../SignupScreen/SignupModal";
 import { CompositeScreenProps } from "@react-navigation/native";
@@ -387,7 +388,7 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
         </View>
       )}
 
-      <Text style={[styles.versionText, { color: colors.textSecondary }]}>Version 1.8.0</Text>
+      <Text style={[styles.versionText, { color: colors.textSecondary }]}>Version {Constants.expoConfig?.version ?? "1.8.1"}</Text>
     </View>
   );
 }

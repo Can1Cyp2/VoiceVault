@@ -111,6 +111,10 @@ export type TabParamList = {
   Profile: undefined;
 };
 
+// Lock to portrait as early as possible (module load, before first render) so the
+// app can't start in, or drift into, a sideways state. Piano overrides this to landscape.
+ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+
 const Tab = createBottomTabNavigator();
 
 // Create a wrapper component that decides which profile screen to show

@@ -73,7 +73,7 @@
     "patch-package": "^8.0.1",
     "postinstall-postinstall": "^2.1.0",
     "react-test-renderer": "19.2.3",
-    "supabase": "^2.12.1",
+    "supabase": "^2.122.1",
     "typescript": "~6.0.3"
   },
   "overrides": {

@@ -37,10 +37,13 @@ import { getPianoAudioFile } from "../../util/pianoNotes";
 import { showVerifiedRangeInfo } from "../../util/verifiedInfo";
 import { useAdminStatus } from "../../util/adminUtils";
 import SongImage from "../../components/SongImage/SongImage";
+import { Skeleton } from "../../components/Skeleton/Skeleton";
 import { SongImage as SongImageData } from "../../util/songImages";
 import SingThisModal from "./SingThisModal";
 import SongMetadataCard from "./SongMetadataCard";
 import FeaturedReasonsCard from "./FeaturedReasonsCard";
+import { FeaturedHintBadge, FeaturedHintCallout } from "../../components/Featured/FeaturedHint";
+import { FeaturedInfo, voiceTypeHighlights } from "../../util/featuredSongs";
 import { fetchSongMetadata, SongMetadata } from "../../util/songMetadata";
 import { goToStackScreen, isSameArtist } from "../../navigation/stackNav";
 
@@ -57,6 +60,17 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
   const { male, female, maleOutOfRange, femaleOutOfRange } =
     findClosestVocalRangeFit(vocalRange);
 
+  // Opened from Featured: sparkle badges beside each section that was part of
+  // the pick. One callout open at a time; tapping its sparkle again closes it.
+  const featured: FeaturedInfo | undefined = route.params.featured;
+  const voiceHints = useMemo(
+    () => voiceTypeHighlights(featured?.userVoiceType, { male, female }),
+    [featured?.userVoiceType, male, female]
+  );
+  const [openHint, setOpenHint] = useState<"range" | "male" | "female" | "tessitura" | null>(null);
+  const toggleHint = (hint: NonNullable<typeof openHint>) =>
+    setOpenHint((current) => (current === hint ? null : hint));
+
   const [isModalVisible, setModalVisible] = useState(false);
   const [customListName, setCustomListName] = useState("");
   const [existingLists, setExistingLists] = useState<any[]>([]);
@@ -66,8 +80,10 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
   const referenceSoundRef = useRef<Audio.Sound | null>(null);
   const [isSingModalVisible, setSingModalVisible] = useState(false);
   const { isAdmin } = useAdminStatus();
-  const [songImage, setSongImage] = useState<SongImageData | null>(null);
+  // undefined while the artwork lookup is still running, null if none found.
+  const [songImage, setSongImage] = useState<SongImageData | null | undefined>(undefined);
   const [metadata, setMetadata] = useState<SongMetadata | null>(null);
+  const [metadataLoading, setMetadataLoading] = useState(true);
 
   // Parse vocal range to extract lowest and highest notes
   const parseVocalRange = (range: string) => {
@@ -178,10 +194,15 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
   // in which case the card renders nothing and the screen is unchanged.
   useEffect(() => {
     let cancelled = false;
+    setMetadataLoading(true);
+    setSongImage(undefined);
 
     void (async () => {
       const result = await fetchSongMetadata(name, artist ?? null);
-      if (!cancelled) setMetadata(result);
+      if (!cancelled) {
+        setMetadata(result);
+        setMetadataLoading(false);
+      }
     })();
 
     return () => {
@@ -376,9 +397,12 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
             size={280}
             borderRadius={20}
             onResolved={setSongImage}
+            showLoadingSkeleton
           />
         </View>
-        {songImage?.attributionUrl ? (
+        {songImage === undefined ? (
+          <Skeleton width={120} height={12} style={styles.attributionSkeleton} />
+        ) : songImage?.attributionUrl ? (
           <TouchableOpacity
             onPress={() => Linking.openURL(songImage.attributionUrl!)}
             activeOpacity={0.7}
@@ -435,15 +459,29 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
       )}
 
       {/* Opened from Featured: explain the pick before anything else */}
-      {route.params.featured && <FeaturedReasonsCard info={route.params.featured} />}
+      {featured && <FeaturedReasonsCard info={featured} />}
 
       {/* Vocal Range Header */}
       {vocalRange && (
         <>
-          <View style={styles.vocalRangeHeader}>
+          <View style={[styles.vocalRangeHeader, featured?.highlights && openHint === "range" && styles.vocalRangeHeaderOpen]}>
             <Text style={styles.vocalRangeIcon}>🎤</Text>
             <Text style={styles.vocalRangeTitle}>Vocal Range: {vocalRange}</Text>
+            {featured?.highlights && (
+              <View style={styles.featuredHintSpacer}>
+                <FeaturedHintBadge
+                  highlight={featured.highlights.range}
+                  expanded={openHint === "range"}
+                  onPress={() => toggleHint("range")}
+                />
+              </View>
+            )}
           </View>
+          {featured?.highlights && openHint === "range" && (
+            <View style={styles.featuredCalloutWrap}>
+              <FeaturedHintCallout highlight={featured.highlights.range} />
+            </View>
+          )}
 
           <Piano vocalRange={vocalRange} />
 
@@ -495,22 +533,46 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
           <View style={styles.bestFitSection}>
             <Text style={styles.bestFitTitle}>Best Fit Analysis</Text>
             <View style={styles.bestFitCard}>
-              <Text style={styles.bestFitLabel}>Male Voice:</Text>
-              <Text style={styles.bestFitValue}>{male}</Text>
+              <View style={styles.bestFitRow}>
+                <View style={styles.bestFitText}>
+                  <Text style={styles.bestFitLabel}>Male Voice:</Text>
+                  <Text style={styles.bestFitValue}>{male}</Text>
+                </View>
+                {voiceHints.male && (
+                  <FeaturedHintBadge
+                    highlight={voiceHints.male}
+                    expanded={openHint === "male"}
+                    onPress={() => toggleHint("male")}
+                  />
+                )}
+              </View>
               {maleOutOfRange && (
                 <Text style={styles.outOfRangeText}>
                   {getOutOfRangeMessage(maleOutOfRange)}
                 </Text>
               )}
+              {voiceHints.male && openHint === "male" && <FeaturedHintCallout highlight={voiceHints.male} />}
             </View>
             <View style={styles.bestFitCard}>
-              <Text style={styles.bestFitLabel}>Female Voice:</Text>
-              <Text style={styles.bestFitValue}>{female}</Text>
+              <View style={styles.bestFitRow}>
+                <View style={styles.bestFitText}>
+                  <Text style={styles.bestFitLabel}>Female Voice:</Text>
+                  <Text style={styles.bestFitValue}>{female}</Text>
+                </View>
+                {voiceHints.female && (
+                  <FeaturedHintBadge
+                    highlight={voiceHints.female}
+                    expanded={openHint === "female"}
+                    onPress={() => toggleHint("female")}
+                  />
+                )}
+              </View>
               {femaleOutOfRange && (
                 <Text style={styles.outOfRangeText}>
                   {getOutOfRangeMessage(femaleOutOfRange)}
                 </Text>
               )}
+              {voiceHints.female && openHint === "female" && <FeaturedHintCallout highlight={voiceHints.female} />}
             </View>
           </View>
 
@@ -526,11 +588,15 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
       {/* Tempo / tessitura / genre / year / length - hidden when unknown */}
       <SongMetadataCard
         metadata={metadata}
+        loading={metadataLoading}
         songName={name}
         artistName={artist}
         onPlayNote={(note) => {
           void playReferenceNote(note);
         }}
+        featuredTessitura={featured?.highlights?.tessitura}
+        featuredTessituraOpen={openHint === "tessitura"}
+        onToggleFeaturedTessitura={() => toggleHint("tessitura")}
       />
 
       {/* Personalized Recommendation Component */}
@@ -726,6 +792,9 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     textAlign: 'center',
     marginTop: 10,
   },
+  attributionSkeleton: {
+    marginTop: 14,
+  },
   attributionTextMuted: {
     fontSize: 14,
     color: colors.textSecondary,
@@ -802,6 +871,25 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     fontWeight: '600',
     color: colors.textPrimary,
     fontFamily: FONTS.primary,
+  },
+  // The open callout sits between the header and the piano, so the header
+  // gives up its bottom margin to the callout.
+  vocalRangeHeaderOpen: {
+    marginBottom: 0,
+  },
+  featuredHintSpacer: {
+    marginLeft: 10,
+  },
+  featuredCalloutWrap: {
+    paddingHorizontal: 20,
+    marginBottom: 24,
+  },
+  bestFitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  bestFitText: {
+    flex: 1,
   },
 
   

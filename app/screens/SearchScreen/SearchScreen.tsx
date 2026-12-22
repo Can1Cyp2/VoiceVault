@@ -1,20 +1,21 @@
 // File location: app/screens/SearchScreen/SearchScreen.tsx
 import React, { useCallback, useState, useMemo } from "react";
 import {
+  ActivityIndicator,
   View,
   FlatList,
   Text,
   StyleSheet,
   TouchableOpacity,
-  ActivityIndicator,
   Alert,
+  Animated,
   Modal,
   Pressable,
   RefreshControl,
   ScrollView,
   useWindowDimensions,
 } from "react-native";
-import type { ViewInstance } from "react-native";
+import type { DimensionValue, ViewInstance } from "react-native";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../navigation/StackNavigator";
@@ -38,7 +39,10 @@ import SongFilterModal from "../../components/SongFilters/SongFilterModal";
 import RequestSongModal from "../../components/RequestSong/RequestSongModal";
 import SongRowAd from "../../components/SongRowAd/SongRowAd";
 import FeaturedSongsList from "../../components/Featured/FeaturedSongsList";
+import { Skeleton, SkeletonGroup } from "../../components/Skeleton/Skeleton";
+import LoadingBar from "../../components/Skeleton/LoadingBar";
 import { estimateVoiceProfile, FeaturedSong } from "../../util/featuredSongs";
+import { calculateRangeStats } from "../../util/audioAnalysis";
 import { setLoginGlow } from "../../util/loginPrompt";
 import {
   isAdMarker,
@@ -64,6 +68,26 @@ const MIN_VISIBLE_SONGS = 8;
 // Cap on consecutive automatic page loads, so a filter that matches almost
 // nothing cannot walk the entire catalogue in one go.
 const MAX_AUTO_LOADS = 5;
+// Below this the screen is a phone, and the Featured pill collapses to a sparkle.
+const COMPACT_WIDTH = 600;
+// Only caps the label's expand animation, so it has to clear the largest text size.
+const FEATURED_LABEL_MAX_WIDTH = 110;
+// Title / subtitle widths for the loading rows. Varied so the placeholder
+// reads as a list of real names rather than a stack of identical bars.
+const SKELETON_ROW_WIDTHS: [DimensionValue, DimensionValue][] = [
+  ["62%", "44%"],
+  ["48%", "56%"],
+  ["74%", "38%"],
+  ["55%", "50%"],
+  ["40%", "46%"],
+  ["68%", "34%"],
+  ["52%", "58%"],
+  ["60%", "42%"],
+  ["45%", "52%"],
+];
+// Rows fade out as they go down, handing off to the "Loading songs..."
+// indicator beneath them on a first load.
+const SKELETON_FADE = [1, 0.85, 0.62, 0.38, 0.18];
 
 // This component renders a search screen with a search bar, filter buttons, and a list of results (songs or artists):
 export default function SearchScreen() {
@@ -76,7 +100,7 @@ export default function SearchScreen() {
   const [isFeatured, setFeatured] = useState(false);
   const { width: screenWidth } = useWindowDimensions();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [vocalRange, setVocalRange] = useState<{ min_range: string; max_range: string } | null>(null);
+  const [vocalRange, setVocalRange] = useState<{ min_range: string; max_range: string; voice_type?: string | null } | null>(null);
   const [songFilters, setSongFilters] = useState<SongFilters>(DEFAULT_SONG_FILTERS);
   const [isFilterVisible, setFilterVisible] = useState(false);
   const [initialFetchDone, setInitialFetchDone] = useState(false);
@@ -175,6 +199,37 @@ export default function SearchScreen() {
   const listData = useMemo(() => withAdSlots(displayData, SEARCH_AD_SPACING), [displayData]);
   const isLoading = songsLoading || (filter === "artists" && artistsLoading);
 
+  // A pull-to-refresh swaps the list for the skeleton like any other load,
+  // which takes the native refresh spinner with it - so remember it was a
+  // refresh and show a loading bar in that spot instead.
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const onPullRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      await handleRefresh();
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [handleRefresh]);
+
+  // Placeholder in the shape of a result card: same padding, icon and
+  // in-range badge, so the list doesn't shift when the real rows arrive.
+  const renderSkeletonRow = ([titleWidth, subWidth]: [DimensionValue, DimensionValue], index: number) => (
+    <View
+      key={index}
+      style={[styles.resultItem, { backgroundColor: colors.backgroundCard, shadowColor: colors.shadow }]}
+    >
+      <Skeleton circle height={45} style={styles.skeletonIcon} />
+      <View style={styles.resultTextContainer}>
+        <Skeleton width={titleWidth} height={filter === "songs" ? 16 : 18} />
+        {filter === "songs" && (
+          <Skeleton width={subWidth} height={12} style={styles.skeletonSubLine} />
+        )}
+      </View>
+      {isLoggedIn && vocalRange && <Skeleton circle height={28} style={styles.skeletonTrailing} />}
+    </View>
+  );
+
   // Auto-fill thin pages.
   //
   // "In Range" and "Chosen Range" have to be applied here rather than in the
@@ -257,18 +312,22 @@ export default function SearchScreen() {
       setIsLoggedIn(true);
       const { data, error: rangeError } = await supabase
         .from("user_vocal_ranges")
-        .select("min_range, max_range")
+        .select("min_range, max_range, voice_type")
         .eq("user_id", user.id)
         .single();
       if (!rangeError) {
         // Keep the same object when nothing changed: a new one would re-run
         // every in-range check (and reload Featured) for nothing.
         setVocalRange((prev) =>
-          prev && data && prev.min_range === data.min_range && prev.max_range === data.max_range
+          prev &&
+          data &&
+          prev.min_range === data.min_range &&
+          prev.max_range === data.max_range &&
+          prev.voice_type === data.voice_type
             ? prev
             : data
         );
-        return data as { min_range: string; max_range: string } | null;
+        return data as { min_range: string; max_range: string; voice_type?: string | null } | null;
       }
       setVocalRange(null);
       return null;
@@ -391,7 +450,22 @@ export default function SearchScreen() {
 
   // Three pills share the row between the add and filter buttons, so they
   // tighten on narrow phones (iPhone SE, small Androids) to avoid overlap.
-  const pillPadding = screenWidth < 370 ? 9 : screenWidth < 400 ? 12 : 18;
+  const pillPadding = screenWidth < 370 ? 8 : screenWidth < 400 ? 11 : 14;
+
+  // Phones can't fit the full Featured pill beside the add and filter
+  // buttons, so it stays a sparkle until it's selected. The filter button
+  // steps aside at that point, which leaves room for the label.
+  const isCompact = screenWidth < COMPACT_WIDTH;
+  const featuredLabelVisible = !isCompact || showFeatured;
+  const featuredLabelAnim = React.useRef(new Animated.Value(featuredLabelVisible ? 1 : 0)).current;
+
+  React.useEffect(() => {
+    Animated.timing(featuredLabelAnim, {
+      toValue: featuredLabelVisible ? 1 : 0,
+      duration: 200,
+      useNativeDriver: false,
+    }).start();
+  }, [featuredLabelVisible, featuredLabelAnim]);
 
   // Featured needs an account and a saved range. The range is re-fetched
   // here when missing because this screen only loads it on mount, and the
@@ -433,6 +507,15 @@ export default function SearchScreen() {
     setFeatured(true);
   };
 
+  // Same rule as the Profile screen: the saved voice type, or the one
+  // estimated from the range when it's left on Auto.
+  const userVoiceType = useMemo(() => {
+    if (!vocalRange) return null;
+    if (vocalRange.voice_type) return vocalRange.voice_type;
+    const { classification } = calculateRangeStats(vocalRange.min_range, vocalRange.max_range);
+    return classification !== "Unknown" ? classification : null;
+  }, [vocalRange]);
+
   const handleFeaturedSongPress = ({ song, info }: FeaturedSong) => {
     // Feeds the "Trending" filter, same as opening a song from search
     void logSongSearch(song.id);
@@ -441,7 +524,7 @@ export default function SearchScreen() {
       artist: song.artist,
       vocalRange: song.vocalRange,
       username: song.username,
-      featured: info,
+      featured: { ...info, userVoiceType },
     });
   };
 
@@ -514,6 +597,9 @@ export default function SearchScreen() {
           >
             <Text
               maxFontSizeMultiplier={1.3}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
               style={[styles.filterText, { color: colors.textPrimary }, !showFeatured && filter === "songs" && { color: colors.textInverse }]}
             >
               Songs
@@ -532,6 +618,9 @@ export default function SearchScreen() {
           >
             <Text
               maxFontSizeMultiplier={1.3}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
               style={[styles.filterText, { color: colors.textPrimary }, !showFeatured && filter === "artists" && { color: colors.textInverse }]}
             >
               Artists
@@ -540,7 +629,8 @@ export default function SearchScreen() {
           <TouchableOpacity
             style={[
               styles.filterButton,
-              { borderColor: colors.featured, backgroundColor: colors.backgroundCard, paddingHorizontal: pillPadding - 2 },
+              styles.featuredButton,
+              { borderColor: colors.featured, backgroundColor: colors.backgroundCard, paddingHorizontal: isCompact ? 11 : pillPadding },
               showFeatured && { backgroundColor: colors.featured, borderColor: colors.featured }
             ]}
             onPress={() => void handleFeaturedPress()}
@@ -548,32 +638,46 @@ export default function SearchScreen() {
             accessibilityLabel="Featured songs for your voice"
             accessibilityState={{ selected: showFeatured }}
           >
-            <Text
-              maxFontSizeMultiplier={1.3}
-              numberOfLines={1}
-              style={[styles.filterText, { color: colors.featured }, showFeatured && { color: colors.textInverse }]}
+            {/* An icon rather than the ✨ emoji: the emoji renders much wider
+                than the text and made this pill outgrow the others. */}
+            <Ionicons name="sparkles" size={isCompact ? 15 : 13} color={showFeatured ? colors.textInverse : colors.featured} />
+            <Animated.View
+              style={[
+                styles.featuredLabel,
+                {
+                  opacity: featuredLabelAnim,
+                  maxWidth: featuredLabelAnim.interpolate({ inputRange: [0, 1], outputRange: [0, FEATURED_LABEL_MAX_WIDTH] }),
+                },
+              ]}
             >
-              ✨ Featured
-            </Text>
+              <Text
+                maxFontSizeMultiplier={1.3}
+                numberOfLines={1}
+                ellipsizeMode="clip"
+                style={[styles.filterText, styles.featuredText, { color: colors.featured }, showFeatured && { color: colors.textInverse }]}
+              >
+                Featured
+              </Text>
+            </Animated.View>
           </TouchableOpacity>
-          {/* Search filters don't shape Featured, so the button steps aside
-              there instead of looking like it does nothing. */}
-          {!showFeatured && (
-          <Pressable
-            style={({ pressed }) => [styles.filterButtonRight, pressed && { opacity: 0.7 }]}
-            onPress={() => setFilterVisible(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Open song filters"
-          >
-            <Ionicons name="options" size={30} color={colors.primary} />
-            {activeFilterCount > 0 && (
-              <View style={[styles.filterBadge, { backgroundColor: colors.primary }]}>
-                <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
-              </View>
-            )}
-          </Pressable>
-          )}
         </View>
+        {/* Search filters don't shape Featured, so the button steps aside
+            there instead of looking like it does nothing. */}
+        {!showFeatured && (
+        <Pressable
+          style={({ pressed }) => [styles.filterButtonRight, pressed && { opacity: 0.7 }]}
+          onPress={() => setFilterVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Open song filters"
+        >
+          <Ionicons name="options" size={30} color={colors.primary} />
+          {activeFilterCount > 0 && (
+            <View style={[styles.filterBadge, { backgroundColor: colors.primary }]}>
+              <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+            </View>
+          )}
+        </Pressable>
+        )}
       </View>
 
       {showFeatured && voiceProfile && (
@@ -593,15 +697,34 @@ export default function SearchScreen() {
         </View>
       )}
       {!showFeatured && !error && isLoading && (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={[styles.loadingText, { color: colors.textPrimary }]}>
-            {filter === "songs" ? "Loading songs..." : "Loading artists..."}
-          </Text>
-          <View style={[styles.loadingBarTrack, { backgroundColor: colors.lightGray }]}>
-            <View style={[styles.loadingBarFill, { backgroundColor: colors.primary }]} />
-          </View>
-        </View>
+        <SkeletonGroup
+          label={filter === "songs" ? "Loading songs" : "Loading artists"}
+          style={styles.skeletonList}
+        >
+          {isRefreshing ? (
+            // Refresh: bar where the pull happened, full skeleton list below.
+            <>
+              <LoadingBar height={3} style={styles.refreshBar} />
+              {SKELETON_ROW_WIDTHS.map(renderSkeletonRow)}
+            </>
+          ) : (
+            // First load: a few rows that fade into the loading indicator.
+            <>
+              {SKELETON_FADE.map((opacity, index) => (
+                <View key={index} style={{ opacity }}>
+                  {renderSkeletonRow(SKELETON_ROW_WIDTHS[index], index)}
+                </View>
+              ))}
+              <View style={styles.skeletonIndicator}>
+                <ActivityIndicator size="large" color={colors.primary} />
+                <Text style={[styles.loadingText, { color: colors.textPrimary }]}>
+                  {filter === "songs" ? "Loading songs..." : "Loading artists..."}
+                </Text>
+                <LoadingBar width={140} />
+              </View>
+            </>
+          )}
+        </SkeletonGroup>
       )}
       {!showFeatured && !isLoading && initialFetchDone && displayData.length === 0 && !error && (
         <ScrollView
@@ -609,8 +732,9 @@ export default function SearchScreen() {
           refreshControl={
             <RefreshControl
               refreshing={filter === "songs" ? songsLoading : artistsLoading}
-              onRefresh={handleRefresh}
+              onRefresh={onPullRefresh}
               colors={[colors.primary]}
+              tintColor={colors.primary}
             />
           }
         >
@@ -637,7 +761,7 @@ export default function SearchScreen() {
             )}
             <TouchableOpacity
               style={[styles.refreshButton, { backgroundColor: colors.primary }]}
-              onPress={handleRefresh}
+              onPress={onPullRefresh}
             >
               <Ionicons name="refresh" size={18} color={colors.buttonText} />
               <Text style={[styles.refreshButtonText, { color: colors.buttonText }]}>Try again</Text>
@@ -748,10 +872,9 @@ export default function SearchScreen() {
           }}
           ListFooterComponent={
             filter === "songs" && endReachedLoading ? (
-              <View style={styles.loadingFooter}>
-                <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={[styles.loadingText, { color: colors.textPrimary }]}>Loading more...</Text>
-              </View>
+              <SkeletonGroup label="Loading more songs">
+                {SKELETON_ROW_WIDTHS.slice(0, 2).map(renderSkeletonRow)}
+              </SkeletonGroup>
             ) : filter === "artists" && query.length === 0 ? (
               <View style={[styles.swipeMessageContainer, { backgroundColor: colors.lightGray }]}>
                 <Text style={[styles.swipeMessageText, { color: colors.textPrimary }]}>
@@ -765,8 +888,9 @@ export default function SearchScreen() {
           refreshControl={
             <RefreshControl
               refreshing={filter === "songs" ? songsLoading : artistsLoading}
-              onRefresh={handleRefresh}
+              onRefresh={onPullRefresh}
               colors={[colors.primary]}
+              tintColor={colors.primary}
             />
           }
           overScrollMode="always" // Enable overscroll on Android
@@ -956,18 +1080,6 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     alignItems: "center",
     justifyContent: "center",
   },
-  loadingText: { textAlign: "center", marginVertical: 10 },
-  loadingBarTrack: {
-    width: 140,
-    height: 4,
-    borderRadius: 2,
-    overflow: "hidden",
-  },
-  loadingBarFill: {
-    width: "65%",
-    height: "100%",
-    borderRadius: 2,
-  },
   filterContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -1020,13 +1132,31 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     flexDirection: "row",
     justifyContent: "center",
     flex: 1,
+    // Clear the absolutely positioned add (left) and filter (right) buttons,
+    // equally on both sides so the pills stay centred on screen.
+    marginHorizontal: 42,
   },
   filterButton: {
     paddingVertical: 10,
     paddingHorizontal: 24,
-    marginHorizontal: 5,
+    marginHorizontal: 4,
     borderRadius: 20,
     borderWidth: 1,
+    flexShrink: 1,
+  },
+  featuredButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  featuredLabel: {
+    flexShrink: 1,
+    overflow: "hidden",
+  },
+  // Spacing sits on the text, inside the clipped label, so the collapsed
+  // sparkle stays centred in its pill.
+  featuredText: {
+    marginLeft: 4,
   },
   activeFilter: { 
     // Colors applied inline
@@ -1118,7 +1248,7 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
   // button above it.
   filterButtonRight: {
     position: "absolute",
-    right: 0,
+    right: 16,
     width: 42,
     height: 42,
     alignItems: "center",
@@ -1146,9 +1276,6 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     fontWeight: "600",
     textAlign: "center",
   },
-  loadingFooter: {
-    paddingVertical: 10,
-  },
   pausedFiltersBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -1174,10 +1301,27 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     fontSize: 14,
     textAlign: "center",
   },
-  loadingContainer: {
+  skeletonList: {
     flex: 1,
-    justifyContent: "center",
+    overflow: "hidden",
+  },
+  refreshBar: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+  },
+  skeletonIndicator: {
     alignItems: "center",
+    marginTop: 18,
+  },
+  loadingText: { textAlign: "center", marginVertical: 10 },
+  skeletonIcon: {
+    marginRight: 12,
+  },
+  skeletonSubLine: {
+    marginTop: 8,
+  },
+  skeletonTrailing: {
+    marginLeft: 12,
   },
   swipeMessageContainer: {
     paddingHorizontal: 10,

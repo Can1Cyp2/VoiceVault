@@ -39,6 +39,14 @@ export const MIN_TESSITURA_SPAN = 7;
 export const MAX_STRETCH_SEMITONES = 2;
 /** Share of a song's tessitura that must be in the zone to count as a tessitura match. */
 export const TESSITURA_MATCH_THRESHOLD = 0.6;
+/** How many songs the Top section shows. */
+export const TOP_PICK_COUNT = 3;
+/** A top pick may peak this far above the range, and never goes below it. */
+export const TOP_PICK_MAX_ABOVE = 2;
+/** Share of a top pick's tessitura that must be in the comfort zone. */
+export const TOP_PICK_MIN_OVERLAP = 0.8;
+/** How far a top pick's melody centre may sit from the middle of the comfort zone. */
+export const TOP_PICK_MAX_CENTER_OFFSET = 2;
 
 const FLAT_TO_SHARP: Record<string, string> = {
   Db: "C#",
@@ -122,8 +130,8 @@ export const estimateVoiceProfile = (
 };
 
 export const describeVoiceProfile = (profile: VoiceProfile) => ({
-  range: `${noteName(profile.low)} - ${noteName(profile.high)}`,
-  tessitura: `${noteName(profile.tessLow)} - ${noteName(profile.tessHigh)}`,
+  range: `${noteName(profile.low)} to ${noteName(profile.high)}`,
+  tessitura: `${noteName(profile.tessLow)} to ${noteName(profile.tessHigh)}`,
 });
 
 export type FeaturedCategory = "tessitura" | "range" | "stretch";
@@ -148,6 +156,12 @@ export type FeaturedReason = {
   detail: string;
 };
 
+/** A tap-to-reveal note pinned to one section of Song Details. */
+export type FeaturedHighlight = {
+  title: string;
+  detail: string;
+};
+
 /** What travels to Song Details, so it can explain the pick in full. */
 export type FeaturedInfo = {
   category: FeaturedCategory;
@@ -155,12 +169,22 @@ export type FeaturedInfo = {
   reasons: FeaturedReason[];
   userRange: string;
   userTessitura: string;
+  /** Section-level notes: why the song's range and tessitura suit this voice. */
+  highlights: {
+    range: FeaturedHighlight;
+    /** Only when the tessitura is part of why it was picked. */
+    tessitura?: FeaturedHighlight;
+  };
+  /** The user's voice type (saved, or estimated from their range), for Best Fit. */
+  userVoiceType?: string | null;
 };
 
 export type FeaturedSong = {
   song: any;
   score: number;
   info: FeaturedInfo;
+  /** Good on every count, so it can appear in the Top section. */
+  topFit: boolean;
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -241,8 +265,8 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
 
   // --- Reasons ------------------------------------------------------------
   const reasons: FeaturedReason[] = [];
-  const zoneText = `${noteName(profile.tessLow)}-${noteName(profile.tessHigh)}`;
-  const coreText = tess ? `${noteName(tess.t25)}-${noteName(tess.t75)}` : "";
+  const zoneText = `${noteName(profile.tessLow)} to ${noteName(profile.tessHigh)}`;
+  const coreText = tess ? `${noteName(tess.t25)} to ${noteName(tess.t75)}` : "";
 
   if (tess) {
     if (overlap >= 1) {
@@ -250,7 +274,7 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
         kind: "sweet-spot",
         title: "Sits in your sweet spot",
         detail:
-          `The middle half of this song's melody (${coreText}) - the notes you sing again and again - ` +
+          `The middle half of this song's melody (${coreText}), the notes you sing again and again, ` +
           `falls entirely inside your estimated comfortable zone of ${zoneText}. You'll spend the song ` +
           `where your voice is strongest instead of straining at the edges.`,
       });
@@ -276,7 +300,7 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
           (Math.abs(offset) < 1
             ? "right at the middle of your comfortable zone"
             : `within ${semis(Math.ceil(Math.abs(offset)))} of the middle of your comfortable zone`) +
-          `, so it should feel balanced - neither pushed nor buried.`,
+          `, so it should feel balanced, neither pushed nor buried.`,
       });
     } else if (overlap >= TESSITURA_MATCH_THRESHOLD) {
       reasons.push(
@@ -292,21 +316,30 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
               kind: "leans-high",
               title: "Uses the brighter, upper part of your voice",
               detail:
-                `The melody centres on ${noteName(tess.t50)}, in the upper part of your comfort zone - ` +
-                `great for building strength and brightness without leaving the zone.`,
+                `The melody centres on ${noteName(tess.t50)}, in the upper part of your comfort zone. ` +
+                `That's great for building strength and brightness without leaving the zone.`,
             }
       );
     }
   }
 
   if (outBy === 0) {
+    const spare =
+      footroom > 0 && headroom > 0
+        ? `, with ${semis(footroom)} to spare at the bottom and ${semis(headroom)} at the top`
+        : footroom > 0
+          ? `, with ${semis(footroom)} to spare at the bottom`
+          : headroom > 0
+            ? `, with ${semis(headroom)} to spare at the top`
+            : "";
     reasons.push({
       kind: "fits-range",
       title: "Every note fits your range",
       detail:
-        `The song runs ${noteName(low)}-${noteName(high)}, entirely inside your range of ` +
-        `${noteName(profile.low)}-${noteName(profile.high)}, with ${semis(footroom)} to spare at the ` +
-        `bottom and ${semis(headroom)} at the top.`,
+        footroom === 0 && headroom === 0
+          ? `The song runs from ${noteName(low)} to ${noteName(high)}, an exact match for your range.`
+          : `The song runs from ${noteName(low)} to ${noteName(high)}, entirely inside your range of ` +
+            `${noteName(profile.low)} to ${noteName(profile.high)}${spare}.`,
     });
     if (headroom >= 3) {
       reasons.push({
@@ -314,7 +347,7 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
         title: "Plenty of headroom",
         detail:
           `Its highest note is ${semis(headroom)} below your top note, so the big moments won't push ` +
-          `you to your limit - your top notes are the hardest to sustain.`,
+          `you to your limit. Your top notes are the hardest to sustain.`,
       });
     } else if (headroom === 0) {
       reasons.push({
@@ -366,17 +399,82 @@ export const scoreSong = (song: any, profile: VoiceProfile, jitter = 0): Feature
     }
   }
 
+  // --- Section highlights -------------------------------------------------
+  // The same facts as the reasons above, regrouped by the part of Song
+  // Details they sit beside: the vocal range header and the tessitura card.
+  const reasonDetail = (kind: FeaturedReasonKind) => reasons.find((r) => r.kind === kind)?.detail;
+  const range: FeaturedHighlight =
+    outBy === 0
+      ? { title: "Fits your range", detail: reasonDetail("fits-range")! }
+      : {
+          title: "Just outside your range",
+          detail: [reasonDetail("stretch"), reasonDetail("stretch-fix")].filter(Boolean).join(" "),
+        };
+
+  let tessitura: FeaturedHighlight | undefined;
+  if (tess && overlap >= TESSITURA_MATCH_THRESHOLD) {
+    const share = overlap >= 1 ? "All" : `${Math.round(overlap * 100)}%`;
+    const offset = tess.t50 - profile.center;
+    const centre =
+      Math.abs(offset) <= 2
+        ? `Its centre note, ${noteName(tess.t50)}, sits near the middle of that zone.`
+        : `Its centre note, ${noteName(tess.t50)}, sits in the ${offset < 0 ? "lower" : "upper"} part of that zone.`;
+    tessitura = {
+      title: "Sits where your voice is comfortable",
+      detail:
+        `This song's tessitura, where the melody spends most of its time, is ${coreText}. ` +
+        `We compare it with your estimated comfortable zone of ${zoneText}, and ${share.toLowerCase()} ` +
+        `of it is inside your zone. ${centre}`,
+    };
+  }
+
+  // Top picks need both signals to be strong, so a song with no tessitura
+  // data can't qualify however well its range fits.
+  const topFit =
+    !!tess &&
+    below === 0 &&
+    above <= TOP_PICK_MAX_ABOVE &&
+    overlap >= TOP_PICK_MIN_OVERLAP &&
+    Math.abs(tess.t50 - profile.center) <= TOP_PICK_MAX_CENTER_OFFSET;
+
   return {
     song,
     score,
+    topFit,
     info: {
       category,
       summary: summarize(category, { tess, overlap, outBy, above, headroom, songSpan, userSpan }),
       reasons,
-      userRange: `${noteName(profile.low)} - ${noteName(profile.high)}`,
-      userTessitura: `${noteName(profile.tessLow)} - ${noteName(profile.tessHigh)}`,
+      userRange: `${noteName(profile.low)} to ${noteName(profile.high)}`,
+      userTessitura: `${noteName(profile.tessLow)} to ${noteName(profile.tessHigh)}`,
+      highlights: { range, ...(tessitura && { tessitura }) },
     },
   };
+};
+
+/**
+ * Best Fit Analysis labels a song with one male and one female voice type.
+ * When either matches the user's voice type, explain it. A voice type can
+ * be a blend ("Baritone / Tenor"), and any part of it counts as a match.
+ */
+export const voiceTypeHighlights = (
+  userVoiceType: string | null | undefined,
+  bestFit: { male: string; female: string }
+): { male?: FeaturedHighlight; female?: FeaturedHighlight } => {
+  if (!userVoiceType) return {};
+  const parts = userVoiceType.split("/").map((p) => p.trim().toLowerCase());
+  const explain = (type: string): FeaturedHighlight | undefined =>
+    parts.includes(type.toLowerCase())
+      ? {
+          title: "Matches your voice type",
+          detail:
+            `This song's range fits the ${type} voice type best, and your voice type is ` +
+            `${userVoiceType}. It's pitched for a voice like yours.`,
+        }
+      : undefined;
+  const male = explain(bestFit.male);
+  const female = explain(bestFit.female);
+  return { ...(male && { male }), ...(female && { female }) };
 };
 
 /** The one-line "why" shown under the song in the Featured list. */
@@ -395,8 +493,8 @@ const summarize = (
   if (category === "stretch") {
     const where = s.above > 0 && s.above < s.outBy ? "outside" : s.above > 0 ? "above" : "below";
     return s.tess && s.overlap >= TESSITURA_MATCH_THRESHOLD
-      ? `Mostly comfy, peaks ${semis(s.outBy)} ${where} your range - a stretch goal.`
-      : `Just ${semis(s.outBy)} ${where} your range - a good stretch goal.`;
+      ? `Mostly comfy, with peaks ${semis(s.outBy)} ${where} your range. A good stretch goal.`
+      : `Just ${semis(s.outBy)} ${where} your range. A good stretch goal.`;
   }
   if (category === "tessitura" && s.tess) {
     return s.overlap >= 1
@@ -404,7 +502,7 @@ const summarize = (
       : `${Math.round(s.overlap * 100)}% of the melody sits in your comfortable zone.`;
   }
   if (s.userSpan > 0 && s.songSpan / s.userSpan >= 0.75) {
-    return "Uses most of your range - a great showcase song.";
+    return "Uses most of your range, so it's a great showcase song.";
   }
   if (s.headroom >= 3) return `Fits your range with ${semis(s.headroom)} of headroom up top.`;
   return "Every note sits within your range.";
@@ -417,6 +515,61 @@ export type FeaturedSelectionOptions = {
   maxStretch?: number;
   maxPerArtist?: number;
   random?: () => number;
+};
+
+/** Identifies a song across fetches, where the same song can arrive twice. */
+export const songKey = (song: any): string =>
+  `${String(song?.name ?? "").toLowerCase()}|${String(song?.artist ?? "").toLowerCase()}`;
+
+const scoreCandidates = (candidates: any[], profile: VoiceProfile, random: () => number): FeaturedSong[] => {
+  const seen = new Set<string>();
+  const scored: FeaturedSong[] = [];
+  for (const song of candidates) {
+    const key = songKey(song);
+    if (seen.has(key)) continue;
+    const result = scoreSong(song, profile, random());
+    if (!result) continue;
+    seen.add(key);
+    scored.push(result);
+  }
+  return scored;
+};
+
+export type TopPickOptions = {
+  count?: number;
+  /** songKeys shown last time; only reused when too few other songs qualify. */
+  avoid?: Set<string>;
+  random?: () => number;
+};
+
+/**
+ * A random draw from every song that fits well on all counts. Every qualifier
+ * is equally likely rather than the highest scorers winning, otherwise a
+ * refresh would keep landing on the same few songs. One song per artist.
+ */
+export const selectTopSongs = (
+  candidates: any[],
+  profile: VoiceProfile,
+  { count = TOP_PICK_COUNT, avoid = new Set<string>(), random = Math.random }: TopPickOptions = {}
+): FeaturedSong[] => {
+  const pool = scoreCandidates(candidates, profile, () => 0).filter((s) => s.topFit);
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const fresh = pool.filter((s) => !avoid.has(songKey(s.song)));
+  const repeats = pool.filter((s) => avoid.has(songKey(s.song)));
+
+  const picked: FeaturedSong[] = [];
+  const artists = new Set<string>();
+  for (const item of [...fresh, ...repeats]) {
+    if (picked.length >= count) break;
+    const artist = String(item.song.artist ?? "").toLowerCase();
+    if (artists.has(artist)) continue;
+    artists.add(artist);
+    picked.push(item);
+  }
+  return picked;
 };
 
 /**
@@ -436,16 +589,7 @@ export const selectFeaturedSongs = (
     random = Math.random,
   }: FeaturedSelectionOptions = {}
 ): FeaturedSong[] => {
-  const seen = new Set<string>();
-  const scored: FeaturedSong[] = [];
-  for (const song of candidates) {
-    const key = `${String(song?.name ?? "").toLowerCase()}|${String(song?.artist ?? "").toLowerCase()}`;
-    if (seen.has(key)) continue;
-    const result = scoreSong(song, profile, random());
-    if (!result) continue;
-    seen.add(key);
-    scored.push(result);
-  }
+  const scored = scoreCandidates(candidates, profile, random);
   scored.sort((a, b) => b.score - a.score);
 
   const picked: FeaturedSong[] = [];

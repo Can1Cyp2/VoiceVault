@@ -201,7 +201,6 @@ function AppContent() {
     const checkSession = async () => {
       try {
         const sessionResult = await getSession();
-        console.log("Session from Supabase in App:", sessionResult);
 
         // Check if sessionResult has a session property, otherwise treat as direct session
         const actualSession = sessionResult?.session !== undefined
@@ -221,7 +220,7 @@ function AppContent() {
 
     const { data: authListener } = supabase.auth.onAuthStateChange(
       (_event, session) => {
-        console.log("Auth State Changed in App:", session);
+        // Never log the session: it holds auth tokens, and Sentry records console output.
         setIsLoggedIn(!!session);
       }
     );

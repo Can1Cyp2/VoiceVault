@@ -1,11 +1,12 @@
 
 // app/components/Piano/Piano.tsx
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, useWindowDimensions, TouchableOpacity } from 'react-native';
 import type { ScrollViewInstance } from 'react-native';
 import { Audio } from '../../util/audio';
 import { LightColors } from '../../styles/theme';
 import { getPianoAudioFile } from '../../util/pianoNotes';
+import { NoteSampler } from '../../util/samplePool';
 
 
 const MAX_PIANO_WIDTH = 600; // Cap piano width for tablets
@@ -35,7 +36,7 @@ const Piano = ({ vocalRange }: { vocalRange: string }) => {
   const BLACK_KEY_WIDTH = WHITE_KEY_WIDTH * 0.6;
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const hasScrolledRef = useRef(false);
-  const soundRefs = useRef<Map<string, Audio.Sound[]>>(new Map());
+  const [sampler] = useState(() => new NoteSampler(getPianoAudioFile, { maxLoaded: 16 }));
   const [lowNote, highNote] = vocalRange.split(' - ');
 
   const lowNoteValue = noteToValue(lowNote);
@@ -95,56 +96,39 @@ const Piano = ({ vocalRange }: { vocalRange: string }) => {
   };
 
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
-    }).catch(() => {});
+    let cancelled = false;
+    (async () => {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        });
+      } catch {}
+      // Load the two highlighted range notes up front; the rest load on first press
+      for (const note of [lowNote, highNote]) {
+        if (cancelled || !note) return;
+        await sampler.prepare(note);
+      }
+    })();
 
     return () => {
-      soundRefs.current.forEach((sounds) => {
-        sounds.forEach((sound) => sound.unloadAsync().catch(() => {}));
-      });
-      soundRefs.current.clear();
+      cancelled = true;
     };
-  }, []);
+  }, [sampler, lowNote, highNote]);
 
-  const removeSound = (noteName: string, sound: Audio.Sound) => {
-    const sounds = soundRefs.current.get(noteName);
-    if (!sounds) return;
+  // Free the players when the keyboard goes away
+  useEffect(() => {
+    return () => {
+      void sampler.dispose();
+    };
+  }, [sampler]);
 
-    const index = sounds.indexOf(sound);
-    if (index !== -1) {
-      sounds.splice(index, 1);
-    }
-
-    if (sounds.length === 0) {
-      soundRefs.current.delete(noteName);
-    }
-  };
-
+  // Sound only: the sampler keeps notes loaded and rewound, so a tap is a single play()
   const playNote = async (note: string) => {
-    const audioFile = getPianoAudioFile(note);
-    if (!audioFile) return;
-
     try {
-      const { sound } = await Audio.Sound.createAsync(audioFile, {
-        shouldPlay: true,
-        volume: 1.0,
-      });
-
-      const existing = soundRefs.current.get(note) ?? [];
-      existing.push(sound);
-      soundRefs.current.set(note, existing);
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (!status.isLoaded) return;
-        if (status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
-          removeSound(note, sound);
-        }
-      });
+      await sampler.play(note);
     } catch (error) {
       console.warn('[Piano] Error playing note:', note, error);
     }

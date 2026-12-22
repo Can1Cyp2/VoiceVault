@@ -15,6 +15,8 @@ import {
 import type { ScrollViewInstance } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Audio } from "../../util/audio";
+import { NoteSampler } from "../../util/samplePool";
+import { getPianoAudioFile } from "../../util/pianoNotes";
 import { Ionicons } from "@expo/vector-icons";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useFocusEffect } from "@react-navigation/native";
@@ -55,86 +57,16 @@ const ALL_NOTES = generateNotes();
 const WHITE_NOTES = ALL_NOTES.filter((n) => !n.isBlack);
 const BLACK_NOTES = ALL_NOTES.filter((n) => n.isBlack);
 
-// ─── Audio Files ────────────────────────────────────────────────
-const NOTE_AUDIO_FILES: Record<string, any> = {
-  C1: require("../../../assets/piano/C1.wav"),
-  Cs1: require("../../../assets/piano/Cs1.wav"),
-  D1: require("../../../assets/piano/D1.wav"),
-  Ds1: require("../../../assets/piano/Ds1.wav"),
-  E1: require("../../../assets/piano/E1.wav"),
-  F1: require("../../../assets/piano/F1.wav"),
-  Fs1: require("../../../assets/piano/Fs1.wav"),
-  G1: require("../../../assets/piano/G1.wav"),
-  Gs1: require("../../../assets/piano/Gs1.wav"),
-  A1: require("../../../assets/piano/A1.wav"),
-  As1: require("../../../assets/piano/As1.wav"),
-  B1: require("../../../assets/piano/B1.wav"),
-  C2: require("../../../assets/piano/C2.wav"),
-  Cs2: require("../../../assets/piano/Cs2.wav"),
-  D2: require("../../../assets/piano/D2.wav"),
-  Ds2: require("../../../assets/piano/Ds2.wav"),
-  E2: require("../../../assets/piano/E2.wav"),
-  F2: require("../../../assets/piano/F2.wav"),
-  Fs2: require("../../../assets/piano/Fs2.wav"),
-  G2: require("../../../assets/piano/G2.wav"),
-  Gs2: require("../../../assets/piano/Gs2.wav"),
-  A2: require("../../../assets/piano/A2.wav"),
-  As2: require("../../../assets/piano/As2.wav"),
-  B2: require("../../../assets/piano/B2.wav"),
-  C3: require("../../../assets/piano/C3.wav"),
-  Cs3: require("../../../assets/piano/Cs3.wav"),
-  D3: require("../../../assets/piano/D3.wav"),
-  Ds3: require("../../../assets/piano/Ds3.wav"),
-  E3: require("../../../assets/piano/E3.wav"),
-  F3: require("../../../assets/piano/F3.wav"),
-  Fs3: require("../../../assets/piano/Fs3.wav"),
-  G3: require("../../../assets/piano/G3.wav"),
-  Gs3: require("../../../assets/piano/Gs3.wav"),
-  A3: require("../../../assets/piano/A3.wav"),
-  As3: require("../../../assets/piano/As3.wav"),
-  B3: require("../../../assets/piano/B3.wav"),
-  C4: require("../../../assets/piano/C4.wav"),
-  Cs4: require("../../../assets/piano/Cs4.wav"),
-  D4: require("../../../assets/piano/D4.wav"),
-  Ds4: require("../../../assets/piano/Ds4.wav"),
-  E4: require("../../../assets/piano/E4.wav"),
-  F4: require("../../../assets/piano/F4.wav"),
-  Fs4: require("../../../assets/piano/Fs4.wav"),
-  G4: require("../../../assets/piano/G4.wav"),
-  Gs4: require("../../../assets/piano/Gs4.wav"),
-  A4: require("../../../assets/piano/A4.wav"),
-  As4: require("../../../assets/piano/As4.wav"),
-  B4: require("../../../assets/piano/B4.wav"),
-  C5: require("../../../assets/piano/C5.wav"),
-  Cs5: require("../../../assets/piano/Cs5.wav"),
-  D5: require("../../../assets/piano/D5.wav"),
-  Ds5: require("../../../assets/piano/Ds5.wav"),
-  E5: require("../../../assets/piano/E5.wav"),
-  F5: require("../../../assets/piano/F5.wav"),
-  Fs5: require("../../../assets/piano/Fs5.wav"),
-  G5: require("../../../assets/piano/G5.wav"),
-  Gs5: require("../../../assets/piano/Gs5.wav"),
-  A5: require("../../../assets/piano/A5.wav"),
-  As5: require("../../../assets/piano/As5.wav"),
-  B5: require("../../../assets/piano/B5.wav"),
-  C6: require("../../../assets/piano/C6.wav"),
-  Cs6: require("../../../assets/piano/Cs6.wav"),
-  D6: require("../../../assets/piano/D6.wav"),
-  Ds6: require("../../../assets/piano/Ds6.wav"),
-  E6: require("../../../assets/piano/E6.wav"),
-  F6: require("../../../assets/piano/F6.wav"),
-  Fs6: require("../../../assets/piano/Fs6.wav"),
-  G6: require("../../../assets/piano/G6.wav"),
-  Gs6: require("../../../assets/piano/Gs6.wav"),
-  A6: require("../../../assets/piano/A6.wav"),
-  As6: require("../../../assets/piano/As6.wav"),
-  B6: require("../../../assets/piano/B6.wav"),
-  C7: require("../../../assets/piano/C7.wav"),
-};
+// ─── Audio ─────────────────────────────────────────────────────
+// How many notes stay loaded (and ready to play instantly) at once.
+const MAX_LOADED_NOTES = 30;
 
-function noteToFileKey(noteName: string): string {
-  return noteName.replace("#", "s");
-}
+// Notes to preload on mount: the ones closest to middle C first, since that is
+// where the keyboard opens.
+const PRELOAD_NOTES = [...ALL_NOTES]
+  .sort((x, y) => Math.abs(x.midiNote - 60) - Math.abs(y.midiNote - 60))
+  .slice(0, MAX_LOADED_NOTES)
+  .map((n) => n.name);
 
 function getBlackKeyPosition(note: NoteInfo, whiteKeyWidth: number, blackKeyWidth: number): number {
   const whiteKeysBefore = WHITE_NOTES.filter((w) => w.midiNote < note.midiNote).length;
@@ -177,7 +109,14 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
   const [sustain, setSustain] = useState(false);
   const [lastPlayedNote, setLastPlayedNote] = useState<string | null>(null);
   const soundRefs = useRef<Map<string, Audio.Sound[]>>(new Map());
+  // Keeps note samples loaded and rewound so a key press is a single play()
+  // call instead of loading a new player every time.
+  const [sampler] = useState(
+    () => new NoteSampler(getPianoAudioFile, { maxLoaded: MAX_LOADED_NOTES })
+  );
   const heldNotes = useRef<Set<string>>(new Set());
+  // Bumped on every scroll and on unmount so an outdated preload loop stops
+  const preloadRunRef = useRef(0);
   const sustainRef = useRef(false);
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const [pianoHeight, setPianoHeight] = useState(240);
@@ -215,15 +154,31 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
     }, [])
   );
 
-  // Configure audio
+  // Configure audio, then preload the notes nearest middle C one at a time
+  // (staggered so the screen stays responsive while they load)
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
-    });
-  }, []);
+    let cancelled = false;
+    (async () => {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        });
+      } catch (error) {
+        console.warn("Error configuring piano audio mode:", error);
+      }
+      for (const name of PRELOAD_NOTES) {
+        if (cancelled) return;
+        await sampler.prepare(name);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sampler]);
 
   useEffect(() => {
     const unsubscribe = navigation.addListener("beforeRemove", (event) => {
@@ -256,12 +211,11 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
   // Cleanup sounds on unmount
   useEffect(() => {
     return () => {
-      soundRefs.current.forEach((sounds) => {
-        sounds.forEach((s) => s.unloadAsync().catch(() => {}));
-      });
+      preloadRunRef.current += 1;
       soundRefs.current.clear();
+      void sampler.dispose();
     };
-  }, []);
+  }, [sampler]);
 
   // Keep sustainRef in sync so callbacks always see latest value
   useEffect(() => {
@@ -269,18 +223,11 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
   }, [sustain]);
 
   const stopAllSounds = useCallback(async () => {
-    const promises: Promise<void>[] = [];
-    soundRefs.current.forEach((sounds) => {
-      sounds.forEach((s) => {
-        promises.push(
-          s.stopAsync().then(() => { s.unloadAsync().catch(() => {}); }).catch(() => {})
-        );
-      });
-    });
     soundRefs.current.clear();
     setActiveNotes(new Set());
-    await Promise.all(promises);
-  }, []);
+    // stopAsync rewinds each player, so they stay loaded and ready to play
+    await sampler.stopAll();
+  }, [sampler]);
 
   // Remove a specific sound from the ref tracking
   const removeSound = useCallback((noteName: string, sound: Audio.Sound) => {
@@ -299,25 +246,37 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
     }
   }, []);
 
-  // Core: create and play a single sound for a note, return the Sound instance
-  const triggerNote = useCallback(async (note: NoteInfo): Promise<Audio.Sound | null> => {
-    const fileKey = noteToFileKey(note.name);
-    const audioFile = NOTE_AUDIO_FILES[fileKey];
-    if (!audioFile) return null;
-
+  // Fade out and stop a specific sound. The player stays loaded; stopping it
+  // rewinds it so the next press of the same key is instant.
+  const fadeOutSound = useCallback(async (sound: Audio.Sound, noteName: string) => {
     try {
-      const { sound } = await Audio.Sound.createAsync(audioFile, {
-        shouldPlay: true,
-        volume: 1.0,
-      });
+      const generation = sound.generation;
+      await sound.setVolumeAsync(0.2);
+      setTimeout(async () => {
+        // If the key was struck again during the fade, leave the new note alone.
+        if (sound.generation === generation) {
+          try {
+            await sound.stopAsync();
+          } catch {}
+          removeSound(noteName, sound);
+        }
+      }, 150);
+    } catch {}
+  }, [removeSound]);
+
+  // Core: play a note from its preloaded player, return the Sound that is playing
+  const triggerNote = useCallback(async (note: NoteInfo, releaseIfNotHeld = false): Promise<Audio.Sound | null> => {
+    try {
+      const sound = await sampler.play(note.name);
+      if (!sound) return null;
 
       const existing = soundRefs.current.get(note.name) || [];
-      existing.push(sound);
+      if (!existing.includes(sound)) existing.push(sound);
       soundRefs.current.set(note.name, existing);
 
       sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
+        if (status.didJustFinish) {
+          // The player rewinds itself and stays loaded for the next press
           removeSound(note.name, sound);
 
           // Only retrigger while holding in non-sustain mode.
@@ -328,34 +287,52 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
         }
       });
 
+      // The key was let go while this note was still loading (first press of a
+      // note that wasn't preloaded yet): release it like a normal key-up.
+      if (releaseIfNotHeld && !sustainRef.current && !heldNotes.current.has(note.name)) {
+        fadeOutSound(sound, note.name);
+      }
+
       return sound;
     } catch (error) {
       console.warn("Error playing note:", note.name, error);
       return null;
     }
-  }, [removeSound]);
+  }, [removeSound, sampler, fadeOutSound]);
 
-  // Fade out and stop a specific sound
-  const fadeOutSound = useCallback(async (sound: Audio.Sound, noteName: string) => {
-    try {
-      await sound.setVolumeAsync(0.2);
-      setTimeout(async () => {
-        try {
-          await sound.stopAsync();
-          await sound.unloadAsync();
-        } catch {}
-        removeSound(noteName, sound);
-      }, 150);
-    } catch {}
-  }, [removeSound]);
+  // After the keyboard is scrolled, make sure the keys now on screen are loaded
+  // so the first press in a new register is as quick as any other.
+  const preloadVisibleNotes = useCallback(
+    (offsetX: number) => {
+      const viewWidth = Dimensions.get("window").width;
+      const firstWhite = Math.max(0, Math.floor(offsetX / whiteKeyWidth) - 1);
+      const lastWhite = Math.min(
+        WHITE_NOTES.length - 1,
+        Math.ceil((offsetX + viewWidth) / whiteKeyWidth) + 1
+      );
+      const lo = ALL_NOTES.indexOf(WHITE_NOTES[firstWhite]);
+      const hi = ALL_NOTES.indexOf(WHITE_NOTES[lastWhite]);
+      if (lo < 0 || hi < 0) return;
+      const run = ++preloadRunRef.current;
+      void (async () => {
+        for (let i = lo; i <= hi; i++) {
+          if (preloadRunRef.current !== run) return;
+          await sampler.prepare(ALL_NOTES[i].name);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      })();
+    },
+    [sampler, whiteKeyWidth]
+  );
 
   // --- Touch handlers ---
 
   const onKeyDown = useCallback((note: NoteInfo) => {
     heldNotes.current.add(note.name);
+    // Sound first, visuals after: the re-render below must not sit in front of the audio
+    triggerNote(note, true);
     setActiveNotes((prev) => new Set(prev).add(note.name));
     setLastPlayedNote(note.name);
-    triggerNote(note);
   }, [triggerNote]);
 
   const onKeyUp = useCallback((note: NoteInfo) => {
@@ -530,6 +507,8 @@ export default function PianoScreen({ navigation }: PianoScreenProps) {
         showsHorizontalScrollIndicator={false}
         bounces={false}
         disableScrollViewPanResponder={Platform.OS === "android"}
+        onMomentumScrollEnd={(e) => preloadVisibleNotes(e.nativeEvent.contentOffset.x)}
+        onScrollEndDrag={(e) => preloadVisibleNotes(e.nativeEvent.contentOffset.x)}
         contentContainerStyle={{ width: totalWidth, height: whiteKeyHeight }}
         style={{ flex: 1 }}
       >

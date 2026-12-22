@@ -197,7 +197,19 @@ export default function SearchScreen() {
   // Ads are interleaved only for rendering; the auto-fill logic below keeps
   // counting real results via displayData.
   const listData = useMemo(() => withAdSlots(displayData, SEARCH_AD_SPACING), [displayData]);
+  const autoLoadCountRef = React.useRef(0);
+  const [autoFillRun, setAutoFillRun] = useState(0);
+  // Client-side filters can leave a fetched page with no visible rows, and
+  // the auto-fill effect below only requests the next page after that render.
+  // Without this, "No results found" flashed between the skeleton and the
+  // real rows. Stay in the loading state while auto-fill can still run.
+  const autoFillPending =
+    filter === "songs" &&
+    displayData.length === 0 &&
+    hasMoreSongs &&
+    (endReachedLoading || autoLoadCountRef.current < MAX_AUTO_LOADS);
   const isLoading = songsLoading || (filter === "artists" && artistsLoading);
+  const showLoadingState = isLoading || (initialFetchDone && autoFillPending && !error);
 
   // A pull-to-refresh swaps the list for the skeleton like any other load,
   // which takes the native refresh spinner with it - so remember it was a
@@ -242,11 +254,12 @@ export default function SearchScreen() {
   // Bounded on purpose: a filter matching almost nothing must not spin
   // through the whole catalogue. After MAX_AUTO_LOADS the user still has
   // normal scroll-to-load-more, it just stops doing it automatically.
-  const autoLoadCountRef = React.useRef(0);
-
   // A new query or filter set is a fresh start, so allow auto-filling again.
+  // autoFillRun re-runs the effect below even when the visible count stays at
+  // 0, which would otherwise leave the skeleton up with nothing loading.
   React.useEffect(() => {
     autoLoadCountRef.current = 0;
+    setAutoFillRun((run) => run + 1);
   }, [query, filter, songFilters]);
 
   React.useEffect(() => {
@@ -264,7 +277,7 @@ export default function SearchScreen() {
     // endReachedLoading flipping true immediately re-runs it into the guard
     // above until the in-flight page lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayData.length, hasMoreSongs, isLoading, endReachedLoading, filter]);
+  }, [displayData.length, hasMoreSongs, isLoading, endReachedLoading, filter, autoFillRun]);
 
   const refreshRecentHistory = useCallback(async () => {
     const [items, enabled, verifiedOnly] = await Promise.all([
@@ -696,7 +709,7 @@ export default function SearchScreen() {
           </TouchableOpacity>
         </View>
       )}
-      {!showFeatured && !error && isLoading && (
+      {!showFeatured && !error && showLoadingState && (
         <SkeletonGroup
           label={filter === "songs" ? "Loading songs" : "Loading artists"}
           style={styles.skeletonList}
@@ -726,7 +739,7 @@ export default function SearchScreen() {
           )}
         </SkeletonGroup>
       )}
-      {!showFeatured && !isLoading && initialFetchDone && displayData.length === 0 && !error && (
+      {!showFeatured && !showLoadingState && initialFetchDone && displayData.length === 0 && !error && (
         <ScrollView
           contentContainerStyle={styles.emptyStateContainer}
           refreshControl={

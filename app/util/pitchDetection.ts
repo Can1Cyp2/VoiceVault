@@ -4,6 +4,7 @@ import { Platform, PermissionsAndroid } from 'react-native';
 import { Audio } from './audio';
 import * as Sentry from '@sentry/react-native';
 import { addPitchDebugEvent } from './pitchDebug';
+import { createPitchFilter } from './pitchFilter';
 
 export interface PitchResult {
   frequency: number;
@@ -222,7 +223,16 @@ export const startPitchDetection = (
   // For now, we'll use a mock for UI testing
   
   let isRunning = true;
-  let interval: NodeJS.Timeout;
+
+  // Every feature gets smoothed readings: stray jumps are dropped here once,
+  // instead of each screen handling them differently.
+  const pitchFilter = createPitchFilter();
+  const emitFilteredPitch = (result: PitchResult) => {
+    const frequency = pitchFilter.push(result.frequency, result.timestamp);
+    const noteData = frequency === null ? null : frequencyToNote(frequency);
+    if (frequency === null || !noteData) return;
+    onPitchDetected({ ...result, ...noteData, frequency });
+  };
 
   addPitchDebugEvent('pitch.start.requested', {
     platform: Platform.OS,
@@ -236,7 +246,7 @@ export const startPitchDetection = (
     addPitchDebugEvent('pitch.start.using_mock', {
       reason: 'forceMock',
     });
-    return startMockPitchDetection(onPitchDetected, () => isRunning);
+    return startMockPitchDetection(emitFilteredPitch, () => isRunning);
   }
 
   // Check if native module is available
@@ -303,7 +313,7 @@ export const startPitchDetection = (
           }
           
           if (noteData) {
-            onPitchDetected({
+            emitFilteredPitch({
               frequency: result.frequency,
               note: noteData.note,
               octave: noteData.octave,
@@ -526,7 +536,7 @@ export const startPitchDetection = (
       addPitchDebugEvent('pitch.start.using_mock', {
         reason: 'native_module_unavailable_in_dev',
       });
-      return startMockPitchDetection(onPitchDetected, () => isRunning);
+      return startMockPitchDetection(emitFilteredPitch, () => isRunning);
     } else {
       // Production mode: show detailed error to user for debugging
       const errorDetails = `Module failed to load in production.\n\nError: ${error?.message || 'Unknown'}\nType: ${error?.name || 'N/A'}\nCode: ${error?.code || 'N/A'}`;

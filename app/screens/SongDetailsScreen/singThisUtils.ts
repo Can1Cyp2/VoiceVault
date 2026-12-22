@@ -229,3 +229,68 @@ export const isCloseEnoughToCount = (
 export const formatHeldSeconds = (heldMs: number): string => {
   return (Math.min(heldMs, SING_HOLD_DURATION_MS) / 1000).toFixed(1);
 };
+
+/** Longest gap between two matching readings that still counts as singing. */
+export const SING_MAX_READING_GAP_MS = 300;
+/** Off-pitch or silent for longer than this and the hold starts over. */
+export const SING_HOLD_GRACE_MS = 500;
+
+export type SingHoldTracker = {
+  /**
+   * Feed one pitch reading. `shift` is the octave shift being matched (0 = the
+   * exact octave) or null when off target. Returns the time held so far.
+   */
+  update: (shift: number | null, now: number) => number;
+  /** Call regularly while listening: silence sends no readings to update(). */
+  tick: (now: number) => number;
+  reset: () => void;
+};
+
+/**
+ * Adds up time actually spent on the note. A short wobble pauses the hold
+ * rather than wiping it; silence never counts, and a long break resets it.
+ */
+export const createSingHoldTracker = (): SingHoldTracker => {
+  let heldMs = 0;
+  let lastMatchAt: number | null = null;
+  let activeShift: number | null = null;
+  let missedSinceMatch = false;
+
+  const reset = () => {
+    heldMs = 0;
+    lastMatchAt = null;
+    activeShift = null;
+    missedSinceMatch = false;
+  };
+
+  const tick = (now: number): number => {
+    if (lastMatchAt !== null && now - lastMatchAt > SING_HOLD_GRACE_MS) reset();
+    return heldMs;
+  };
+
+  return {
+    reset,
+    tick,
+    update(shift, now) {
+      tick(now);
+
+      if (shift === null) {
+        missedSinceMatch = true;
+        return heldMs;
+      }
+
+      // Restart the hold when the singer jumps between octaves.
+      if (activeShift !== shift) reset();
+
+      if (lastMatchAt !== null && !missedSinceMatch) {
+        const gap = now - lastMatchAt;
+        if (gap <= SING_MAX_READING_GAP_MS) heldMs += gap;
+      }
+
+      activeShift = shift;
+      lastMatchAt = now;
+      missedSinceMatch = false;
+      return heldMs;
+    },
+  };
+};

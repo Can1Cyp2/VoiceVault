@@ -33,6 +33,7 @@ import { findClosestVocalRangeFit, noteToValue } from "./RangeBestFit";
 import SongRangeRecommendation from "./SongRangeRecommendation";
 import Piano from '../../components/Piano/Piano';
 import { getPianoAudioFile } from "../../util/pianoNotes";
+import { NoteSampler } from "../../util/samplePool";
 import { showVerifiedRangeInfo } from "../../util/verifiedInfo";
 import { useAdminStatus } from "../../util/adminUtils";
 import SongImage from "../../components/SongImage/SongImage";
@@ -75,7 +76,9 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isIssueModalVisible, setIssueModalVisible] = useState(false);
   const [issueText, setIssueText] = useState("");
-  const referenceSoundRef = useRef<Audio.Sound | null>(null);
+  // Keeps the reference notes loaded so tapping one plays instantly
+  const [sampler] = useState(() => new NoteSampler(getPianoAudioFile, { maxLoaded: 6 }));
+  const lastReferenceNoteRef = useRef<string | null>(null);
   const [isSingModalVisible, setSingModalVisible] = useState(false);
   const { isAdmin } = useAdminStatus();
   // undefined while the artwork lookup is still running, null if none found.
@@ -123,61 +126,65 @@ export const SongDetailsScreen = ({ route, navigation }: any) => {
     }
   }, [lowest, highest]);
 
-  const stopReferenceSound = useCallback(async () => {
-    const currentSound = referenceSoundRef.current;
-    if (!currentSound) return;
+  const notesToPreload = useMemo(
+    () => [lowest, highest].filter((n, i, arr) => !!n && arr.indexOf(n) === i),
+    [lowest, highest]
+  );
 
-    referenceSoundRef.current = null;
-    await currentSound.stopAsync().catch(() => {});
-    await currentSound.unloadAsync().catch(() => {});
-  }, []);
+  const stopReferenceSound = useCallback(async () => {
+    lastReferenceNoteRef.current = null;
+    await sampler.stopAll();
+  }, [sampler]);
 
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
-    }).catch(() => {});
+    let cancelled = false;
+    (async () => {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        });
+      } catch {}
+      // Load the song's lowest/highest notes ahead of time so a tap is instant
+      for (const note of notesToPreload) {
+        if (cancelled) return;
+        await sampler.prepare(note);
+      }
+    })();
 
     return () => {
-      void stopReferenceSound();
+      cancelled = true;
     };
-  }, [stopReferenceSound]);
+  }, [sampler, notesToPreload]);
+
+  useEffect(() => {
+    return () => {
+      void sampler.dispose();
+    };
+  }, [sampler]);
 
   const playReferenceNote = useCallback(async (note: string) => {
     if (!note) return;
 
-    const audioFile = getPianoAudioFile(note);
-    if (!audioFile) {
+    if (!sampler.hasSource(note)) {
       Alert.alert("Note unavailable", `No audio sample found for ${note}.`);
       return;
     }
 
     try {
-      await stopReferenceSound();
-
-      const { sound } = await Audio.Sound.createAsync(audioFile, {
-        shouldPlay: true,
-        volume: 1,
-      });
-
-      referenceSoundRef.current = sound;
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (!status.isLoaded) return;
-        if (status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
-          if (referenceSoundRef.current === sound) {
-            referenceSoundRef.current = null;
-          }
-        }
-      });
+      // Cut off a different note that is still ringing; re-tapping the same
+      // note simply restarts it.
+      const previous = lastReferenceNoteRef.current;
+      if (previous && previous !== note) void sampler.stop(previous);
+      lastReferenceNoteRef.current = note;
+      await sampler.play(note);
     } catch (error) {
       console.error("Error playing reference note:", error);
       Alert.alert("Playback Error", "Could not play this note right now.");
     }
-  }, [stopReferenceSound]);
+  }, [sampler]);
 
   const handleOpenSingModal = useCallback(() => {
     void stopReferenceSound();

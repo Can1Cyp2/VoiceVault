@@ -11,6 +11,13 @@ import {
 } from "react-native";
 import { supabase } from "../../util/supabase";
 import { useTheme } from "../../contexts/ThemeContext";
+import ResendConfirmation from "../../components/ResendConfirmation/ResendConfirmation";
+import {
+  describeAuthError,
+  isEmailNotConfirmedError,
+  isValidEmail,
+  normalizeEmail,
+} from "../../util/authEmail";
 
 export default function LoginModal({ onClose }: { onClose: () => void }) {
   const { colors } = useTheme();
@@ -18,15 +25,30 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
   
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // Address that failed to log in because it hasn't been confirmed yet
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
 
   // Function to handle login
   const handleLogin = async () => {
+    const address = normalizeEmail(email);
+    // Without a password, supabase-js v1 would email a magic link instead of logging in
+    if (!address || !password) {
+      Alert.alert("Login Failed", "Please enter your email and password.");
+      return;
+    }
+
+    setUnconfirmedEmail(null);
     try {
       // Step 1: Attempt login
-      const { error } = await supabase.auth.signIn({ email, password });
+      const { error } = await supabase.auth.signIn({ email: address, password });
+
+      if (isEmailNotConfirmedError(error)) {
+        setUnconfirmedEmail(address);
+        return;
+      }
 
       if (error) {
-        Alert.alert("Login Failed", error.message);
+        Alert.alert("Login Failed", describeAuthError(error));
         return;
       }
 
@@ -45,7 +67,6 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
       }
 
       // if login is successful and user is not deleted:
-      console.log("Login successful for user:", user?.email);
       onClose(); // Close the modal after successful login
     } catch (err) {
       console.error("Login Error:", err);
@@ -55,16 +76,17 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
 
   // Function to handle forgot password
   const handleForgotPassword = async () => {
-    if (!email.trim()) {
-      Alert.alert("Email Required", "Please enter your email address first.");
+    const address = normalizeEmail(email);
+    if (!isValidEmail(address)) {
+      Alert.alert("Email Required", "Please enter a valid email address first.");
       return;
     }
 
     try {
-      const { error } = await supabase.auth.api.resetPasswordForEmail(email);
+      const { error } = await supabase.auth.api.resetPasswordForEmail(address);
 
       if (error) {
-        Alert.alert("Error", error.message);
+        Alert.alert("Error", describeAuthError(error));
       } else {
         Alert.alert(
           "Password Reset Email Sent",
@@ -86,8 +108,14 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
           placeholder="Email"
           placeholderTextColor={colors.textPlaceholder}
           value={email}
-          onChangeText={setEmail}
+          onChangeText={(text) => {
+            setEmail(text);
+            setUnconfirmedEmail(null);
+          }}
           keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
         />
         <TextInput
           style={styles.input}
@@ -97,6 +125,15 @@ export default function LoginModal({ onClose }: { onClose: () => void }) {
           onChangeText={setPassword}
           secureTextEntry
         />
+        {unconfirmedEmail && (
+          <View style={styles.notice}>
+            <Text style={styles.noticeText}>
+              {unconfirmedEmail} hasn't been confirmed yet. Open the link in your confirmation
+              email, then log in. If it's missing or expired, request a new one.
+            </Text>
+            <ResendConfirmation email={unconfirmedEmail} />
+          </View>
+        )}
         <TouchableOpacity style={styles.button} onPress={handleLogin}>
           <Text style={styles.buttonText}>Login</Text>
         </TouchableOpacity>
@@ -153,6 +190,15 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     color: colors.buttonText,
     fontWeight: "bold",
     fontSize: 16,
+  },
+  notice: {
+    width: "100%",
+    marginBottom: 10,
+  },
+  noticeText: {
+    color: colors.textPrimary,
+    fontSize: 14,
+    textAlign: "center",
   },
   forgotPasswordText: {
     color: colors.link,

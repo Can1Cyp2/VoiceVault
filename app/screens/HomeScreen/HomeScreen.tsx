@@ -388,7 +388,7 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
         </View>
       )}
 
-      <Text style={[styles.versionText, { color: colors.textSecondary }]}>Version {Constants.expoConfig?.version ?? "1.8.1"}</Text>
+      <Text style={[styles.versionText, { color: colors.textSecondary }]}>Version {Constants.expoConfig?.version ?? "1.8.3"}</Text>
     </View>
   );
 }

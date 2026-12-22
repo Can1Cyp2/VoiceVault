@@ -15,6 +15,13 @@ type InitialPlaybackStatus = {
   volume?: number;
   isLooping?: boolean;
   positionMillis?: number;
+  /** How often the native player pushes status events to JS (default 100ms). */
+  updateIntervalMillis?: number;
+  /**
+   * Seek back to the start as soon as the clip finishes, so the next
+   * triggerNow() can play immediately without waiting on a seek.
+   */
+  autoRewind?: boolean;
 };
 
 type LegacyAudioMode = {
@@ -69,6 +76,21 @@ export namespace Audio {
   export class Sound {
     private player: AudioPlayer | null = null;
     private statusSubscription: RemovableSubscription | null = null;
+    private rewindSubscription: RemovableSubscription | null = null;
+    // true once played since the last rewind, i.e. the playhead is not at 0
+    private dirty = false;
+    // bumped on every trigger/stop so delayed work can tell it has been superseded
+    private triggerGeneration = 0;
+
+    /** True while the playhead is past the start (playing, or finished but not yet rewound). */
+    get isDirty(): boolean {
+      return this.dirty;
+    }
+
+    /** Changes every time the sound is triggered or stopped. */
+    get generation(): number {
+      return this.triggerGeneration;
+    }
 
     static async createAsync(
       source: AudioSource,
@@ -92,12 +114,23 @@ export namespace Audio {
       await this.unloadAsync();
 
       const player = createAudioPlayer(source, {
-        updateInterval: PLAYER_UPDATE_INTERVAL_MS,
+        updateInterval:
+          initialStatus.updateIntervalMillis ?? PLAYER_UPDATE_INTERVAL_MS,
         keepAudioSessionActive: true,
       });
       this.player = player;
+      this.dirty = false;
       player.volume = initialStatus.volume ?? 1;
       player.loop = initialStatus.isLooping ?? false;
+
+      if (initialStatus.autoRewind) {
+        this.rewindSubscription = player.addListener(
+          "playbackStatusUpdate",
+          (status) => {
+            if (status.didJustFinish) this.rewind();
+          }
+        );
+      }
 
       try {
         const status = await waitForPlayerToLoad(player);
@@ -122,11 +155,53 @@ export namespace Audio {
       player.play();
     }
 
+    /**
+     * Low-latency one-shot trigger for short samples (metronome clicks, piano
+     * notes). Synchronous: when the clip is already rewound it just calls
+     * play(), with no seek round-trip in front of the sound. If the clip is
+     * still playing (or not yet rewound) it restarts from the top instead.
+     */
+    triggerNow(): void {
+      const player = this.getPlayer();
+      if (this.dirty) {
+        // Seek and play are queued in order on the native side, so there is no
+        // need to await the seek before starting playback.
+        player.seekTo(0).catch(() => {});
+      }
+      this.triggerGeneration += 1;
+      this.dirty = true;
+      player.play();
+    }
+
+    private rewind(): void {
+      const player = this.player;
+      if (!player) return;
+      const generation = this.triggerGeneration;
+      // Android keeps its play intent after a clip ends, so seeking back without
+      // pausing first would start the clip again, looping it forever.
+      player.pause();
+      player
+        .seekTo(0)
+        .then(() => {
+          // Only mark clean if nothing re-triggered the sound in the meantime.
+          if (this.player === player && this.triggerGeneration === generation) {
+            this.dirty = false;
+          }
+        })
+        .catch(() => {});
+    }
+
     async stopAsync(): Promise<void> {
       const player = this.player;
       if (!player) return;
+      this.triggerGeneration += 1;
+      const generation = this.triggerGeneration;
       player.pause();
       await player.seekTo(0);
+      // Only mark clean if nothing re-triggered the sound during the seek.
+      if (this.player === player && this.triggerGeneration === generation) {
+        this.dirty = false;
+      }
     }
 
     async setVolumeAsync(volume: number): Promise<void> {
@@ -147,9 +222,12 @@ export namespace Audio {
     async unloadAsync(): Promise<void> {
       this.statusSubscription?.remove();
       this.statusSubscription = null;
+      this.rewindSubscription?.remove();
+      this.rewindSubscription = null;
 
       const player = this.player;
       this.player = null;
+      this.dirty = false;
       player?.remove();
     }
 

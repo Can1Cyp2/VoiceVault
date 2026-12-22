@@ -13,6 +13,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { FONTS } from "../../styles/theme";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getPianoAudioFile } from "../../util/pianoNotes";
+import { NoteSampler } from "../../util/samplePool";
 import { saveToList } from "../SavedListsScreen/SavedSongLogic";
 import {
   frequencyToNote,
@@ -21,6 +22,7 @@ import {
 } from "../../util/pitchDetection";
 import {
   clampCents,
+  createSingHoldTracker,
   describeOctaveShift,
   formatHeldSeconds,
   getCentsOffTarget,
@@ -91,11 +93,11 @@ export default function SingThisModal({
 
   const detectionStopRef = useRef<(() => void) | null>(null);
   const recordTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const referenceSoundRef = useRef<Audio.Sound | null>(null);
+  // Keeps reference notes loaded so tapping "play note" is instant
+  const [sampler] = useState(() => new NoteSampler(getPianoAudioFile, { maxLoaded: 8 }));
+  const lastReferenceNoteRef = useRef<string | null>(null);
   const heldMsRef = useRef(0);
-  const matchStartRef = useRef<number | null>(null);
-  // Octave shift of the match currently being held (0 = exact octave).
-  const activeShiftRef = useRef<number | null>(null);
+  const [holdTracker] = useState(createSingHoldTracker);
   const isListeningRef = useRef(false);
   const isStartingRef = useRef(false);
 
@@ -170,13 +172,16 @@ export default function SingThisModal({
   }, []);
 
   const stopReferenceSound = useCallback(async () => {
-    const sound = referenceSoundRef.current;
-    if (!sound) return;
+    lastReferenceNoteRef.current = null;
+    await sampler.stopAll();
+  }, [sampler]);
 
-    referenceSoundRef.current = null;
-    await sound.stopAsync().catch(() => {});
-    await sound.unloadAsync().catch(() => {});
-  }, []);
+  // Listening for the mic can leave the audio session in a record-oriented
+  // state, which makes reference notes play quietly (earpiece) or late. This
+  // flag makes the next reference note put the session back into playback mode
+  // first. (Done lazily, never while the mic is starting, so it can't fight the
+  // pitch detector for the session.)
+  const needsPlaybackModeRef = useRef(false);
 
   const stopListening = useCallback(
     (resetHold: boolean = true, clearPitch: boolean = false) => {
@@ -188,6 +193,7 @@ export default function SingThisModal({
       if (detectionStopRef.current) {
         detectionStopRef.current();
         detectionStopRef.current = null;
+        needsPlaybackModeRef.current = true;
       }
 
       isListeningRef.current = false;
@@ -196,8 +202,7 @@ export default function SingThisModal({
 
       if (resetHold) {
         heldMsRef.current = 0;
-        matchStartRef.current = null;
-        activeShiftRef.current = null;
+        holdTracker.reset();
         setHeldMs(0);
       }
 
@@ -205,7 +210,7 @@ export default function SingThisModal({
         clearPitchState();
       }
     },
-    [clearPitchState]
+    [clearPitchState, holdTracker]
   );
 
   const resetModalState = useCallback(() => {
@@ -255,45 +260,53 @@ export default function SingThisModal({
 
       const finalHeldMs = heldMsRef.current;
       stopListening(false);
-      matchStartRef.current = null;
-      activeShiftRef.current = null;
+      holdTracker.reset();
       setHeldMs(finalHeldMs);
       updateCurrentStep(status, finalHeldMs, octaveShift);
     },
-    [stopListening, updateCurrentStep]
+    [holdTracker, stopListening, updateCurrentStep]
   );
+
+  // Load the current target note ahead of time so the first tap is instant
+  useEffect(() => {
+    if (!visible || !currentTarget) return;
+    void sampler.prepare(currentTarget);
+  }, [sampler, visible, currentTarget]);
+
+  useEffect(() => {
+    return () => {
+      void sampler.dispose();
+    };
+  }, [sampler]);
 
   const playReferenceNote = useCallback(async () => {
     if (!currentTarget || isListening) return;
 
-    const audioFile = getPianoAudioFile(currentTarget);
-    if (!audioFile) {
+    if (!sampler.hasSource(currentTarget)) {
       Alert.alert("Note unavailable", `No audio sample found for ${currentTarget}.`);
       return;
     }
 
     try {
-      await stopReferenceSound();
-      const { sound } = await Audio.Sound.createAsync(audioFile, {
-        shouldPlay: true,
-        volume: 1,
-      });
-
-      referenceSoundRef.current = sound;
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (!status.isLoaded) return;
-        if (status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
-          if (referenceSoundRef.current === sound) {
-            referenceSoundRef.current = null;
-          }
-        }
-      });
+      // Cut off a different note still ringing; re-tapping the same note restarts it
+      const previous = lastReferenceNoteRef.current;
+      if (previous && previous !== currentTarget) void sampler.stop(previous);
+      lastReferenceNoteRef.current = currentTarget;
+      if (needsPlaybackModeRef.current) {
+        needsPlaybackModeRef.current = false;
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        }).catch(() => {});
+      }
+      await sampler.play(currentTarget);
     } catch (error) {
       console.error("Error playing Sing It reference note:", error);
       Alert.alert("Playback Error", "Could not play this note right now.");
     }
-  }, [currentTarget, isListening, stopReferenceSound]);
+  }, [currentTarget, isListening, sampler]);
 
   const startRecording = useCallback(async () => {
     if (!currentTarget || isListening || isStartingRef.current) return;
@@ -313,7 +326,7 @@ export default function SingThisModal({
     isStartingRef.current = true;
     await stopReferenceSound();
     heldMsRef.current = 0;
-    matchStartRef.current = null;
+    holdTracker.reset();
     setHeldMs(0);
     setIsListening(true);
     isListeningRef.current = true;
@@ -343,33 +356,15 @@ export default function SingThisModal({
           setLiveNote(detectedNote);
           setCentsOff(nextCentsOff);
 
-          if (matchShift !== null) {
-            // Restart the hold when the singer jumps between octaves.
-            if (
-              !matchStartRef.current ||
-              activeShiftRef.current !== matchShift
-            ) {
-              matchStartRef.current = Date.now();
-              activeShiftRef.current = matchShift;
-            }
+          const nextHeldMs = holdTracker.update(matchShift, Date.now());
+          heldMsRef.current = nextHeldMs;
+          setHeldMs(nextHeldMs);
 
-            const nextHeldMs = Date.now() - matchStartRef.current;
-            heldMsRef.current = nextHeldMs;
-            setHeldMs(nextHeldMs);
-
-            if (nextHeldMs >= SING_HOLD_DURATION_MS) {
-              finalizeRecording(
-                matchShift === 0 ? "passed" : "octave",
-                matchShift === 0 ? undefined : matchShift
-              );
-            }
-          } else {
-            matchStartRef.current = null;
-            activeShiftRef.current = null;
-            if (heldMsRef.current !== 0) {
-              heldMsRef.current = 0;
-              setHeldMs(0);
-            }
+          if (matchShift !== null && nextHeldMs >= SING_HOLD_DURATION_MS) {
+            finalizeRecording(
+              matchShift === 0 ? "passed" : "octave",
+              matchShift === 0 ? undefined : matchShift
+            );
           }
         },
         (error) => {
@@ -396,12 +391,26 @@ export default function SingThisModal({
   }, [
     currentTarget,
     finalizeRecording,
+    holdTracker,
     isListening,
     stopListening,
     stopReferenceSound,
     targetFrequency,
     updateCurrentStep,
   ]);
+
+  // Silence sends no pitch readings, so check on a timer whether the hold lapsed.
+  useEffect(() => {
+    if (!isListening) return;
+    const interval = setInterval(() => {
+      const nextHeldMs = holdTracker.tick(Date.now());
+      if (nextHeldMs !== heldMsRef.current) {
+        heldMsRef.current = nextHeldMs;
+        setHeldMs(nextHeldMs);
+      }
+    }, 100);
+    return () => clearInterval(interval);
+  }, [holdTracker, isListening]);
 
   const confirmReady = useCallback(() => {
     if (!targets.length) {

@@ -16,6 +16,7 @@ import {
 import type { ScrollViewInstance } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Audio } from "../../util/audio";
+import { SamplePool } from "../../util/samplePool";
 import { Slider } from "react-native-elements";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -44,6 +45,8 @@ type Scalers = ReturnType<typeof makeScalers>;
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
+const WARM_UP_MS = 120; // length of the silent priming play when sounds load
+const CLICK_VOICES = 3; // players per click sound, so fast/long ticks can overlap
 const SUB_TICK_VOLUME = 0.45; // subdivision ticks play quieter than main beats
 const STORAGE_KEY = "@voicevault_metronome_settings_v1";
 // Kept at full scale deliberately. The click samples already peak near 0 dBFS
@@ -130,9 +133,9 @@ const getTempoMarking = (bpm: number) => {
 };
 
 type LoadedSounds = {
-  click?: Audio.Sound;
-  accent?: Audio.Sound;
-  sub?: Audio.Sound;
+  click?: SamplePool;
+  accent?: SamplePool;
+  sub?: SamplePool;
 };
 
 type MetronomeScreenProps = NativeStackScreenProps<RootStackParamList, "Metronome">;
@@ -168,6 +171,7 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextTickTimeRef = useRef(0);
   const tickIndexRef = useRef(0);
+  const audioModeReadyRef = useRef<Promise<void>>(Promise.resolve());
   const isPlayingRef = useRef(false);
   const bpmRef = useRef(bpm);
   const subdivisionRef = useRef(subdivision);
@@ -273,9 +277,11 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
     ).catch((e) => console.error("Error saving metronome settings:", e));
   }, [bpm, timeSignature, subdivision, soundSet, volume, pattern, settingsLoaded]);
 
-  // Audio mode setup on mount, full cleanup on unmount
+  // Audio mode setup on mount, full cleanup on unmount.
+  // The sound-loading effect awaits audioModeReadyRef so the audio session is
+  // configured before the first sample is loaded or played.
   useEffect(() => {
-    Audio.setAudioModeAsync({
+    audioModeReadyRef.current = Audio.setAudioModeAsync({
       allowsRecordingIOS: false,
       playsInSilentModeIOS: true,
       staysActiveInBackground: false,
@@ -287,45 +293,64 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
       if (timerRef.current) clearTimeout(timerRef.current);
       const sounds = soundsRef.current;
       soundsRef.current = {};
-      Object.values(sounds).forEach((s) => s?.unloadAsync().catch(() => {}));
+      Object.values(sounds).forEach((p) => p?.dispose());
     };
   }, []);
 
   // (Re)load click sounds whenever the sound set changes.
-  // "sub" is a third instance of the click so subdivision ticks can play
-  // quieter without touching the main click's volume.
+  // Each sound is a small pool of players (see util/samplePool) so a tick is a
+  // single synchronous play() on an already-rewound player: no load and no
+  // seek in front of the click. "sub" is a separate pool of the click sample so
+  // subdivision ticks can play quieter without touching the main click volume.
   useEffect(() => {
     if (!settingsLoaded) return;
     let cancelled = false;
 
     (async () => {
-      const old = soundsRef.current;
-      soundsRef.current = {};
-      Object.values(old).forEach((s) => s?.unloadAsync().catch(() => {}));
-
       try {
+        await audioModeReadyRef.current;
         const set = SOUND_SETS[soundSet];
-        const click = new Audio.Sound();
-        const accent = new Audio.Sound();
-        const sub = new Audio.Sound();
-        await click.loadAsync(set.click);
-        await accent.loadAsync(set.accent);
-        await sub.loadAsync(set.click);
+        const vol = volumeRef.current;
+        const [click, accent, sub] = await Promise.all([
+          SamplePool.load(set.click, CLICK_VOICES, vol),
+          SamplePool.load(set.accent, CLICK_VOICES, vol),
+          SamplePool.load(set.click, CLICK_VOICES, vol * SUB_TICK_VOLUME),
+        ]);
+        const disposeAll = () => [click, accent, sub].forEach((p) => p.dispose());
 
         if (cancelled) {
-          [click, accent, sub].forEach((s) => s.unloadAsync().catch(() => {}));
+          disposeAll();
           return;
         }
 
-        await click.setVolumeAsync(volumeRef.current);
-        await accent.setVolumeAsync(volumeRef.current);
-        await sub.setVolumeAsync(volumeRef.current * SUB_TICK_VOLUME);
+        // Prime every player with a silent play so the first audible tick isn't
+        // delayed by cold-start audio latency (very noticeable in Expo Go).
+        // The pools only go live in soundsRef once warm.
+        await Promise.all([
+          click.warmUp(vol, WARM_UP_MS),
+          accent.warmUp(vol, WARM_UP_MS),
+          sub.warmUp(vol * SUB_TICK_VOLUME, WARM_UP_MS),
+        ]);
+        if (cancelled) {
+          disposeAll();
+          return;
+        }
+
+        // Volume may have been changed while loading/warming up
+        const latest = volumeRef.current;
+        click.setVolume(latest);
+        accent.setVolume(latest);
+        sub.setVolume(latest * SUB_TICK_VOLUME);
+        // Swap in the new sounds only now, so a running metronome keeps ticking
+        // with the old sound until the new one is ready (no gap on sound change).
+        const previous = soundsRef.current;
         soundsRef.current = { click, accent, sub };
+        Object.values(previous).forEach((p) => p?.dispose());
 
         // Preview the new sound when the user picked it (not on initial load)
         if (previewOnLoadRef.current && !isPlayingRef.current) {
           previewOnLoadRef.current = false;
-          accent.replayAsync().catch(() => {});
+          accent.trigger();
         }
       } catch (e) {
         console.error("Error loading metronome sounds:", e);
@@ -343,9 +368,9 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
     const clampedVolume = Math.max(0, Math.min(1, Math.round(volume * 20) / 20));
     volumeRef.current = clampedVolume;
     const { click, accent, sub } = soundsRef.current;
-    click?.setVolumeAsync(clampedVolume).catch(() => {});
-    accent?.setVolumeAsync(clampedVolume).catch(() => {});
-    sub?.setVolumeAsync(clampedVolume * SUB_TICK_VOLUME).catch(() => {});
+    click?.setVolume(clampedVolume);
+    accent?.setVolume(clampedVolume);
+    sub?.setVolume(clampedVolume * SUB_TICK_VOLUME);
   }, [volume]);
 
   useEffect(() => {
@@ -406,10 +431,10 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
     [flashAnim, scaleAnim]
   );
 
-  // Fire-and-forget playback: replayAsync restarts from 0 without the
-  // stop/seek/play round-trips that made ticks land late
+  // Fire-and-forget playback: the pool plays an already-rewound player, so
+  // there is no load or seek in front of the click
   const playTick = useCallback((kind: keyof LoadedSounds) => {
-    soundsRef.current[kind]?.replayAsync().catch(() => {});
+    soundsRef.current[kind]?.trigger();
   }, []);
 
   // Drift-corrected scheduler: each timeout is set relative to when the tick
@@ -423,20 +448,27 @@ export default function MetronomeScreen({ navigation }: MetronomeScreenProps) {
     const subIndex = i % sub;
     const beatIndex = Math.floor(i / sub) % beats;
 
+    // 1) Sound first: nothing should sit in front of the audio call.
+    const state = subIndex === 0 ? patternRef.current[beatIndex] : null;
     if (subIndex === 0) {
-      const state = patternRef.current[beatIndex];
       if (state !== "mute") playTick(state === "accent" ? "accent" : "click");
-      setBeatCount(beatIndex + 1);
-      animatePulse(state === "accent");
     } else {
       playTick("sub");
     }
 
+    // 2) Arm the next tick before any React/animation work, so the time spent
+    //    rendering this beat can't push the following one late.
     tickIndexRef.current = i + 1;
     const interval = 60000 / bpmRef.current / subdivisionRef.current;
     nextTickTimeRef.current += interval;
     const delay = Math.max(0, nextTickTimeRef.current - Date.now());
     timerRef.current = setTimeout(runTick, delay);
+
+    // 3) Visuals last.
+    if (subIndex === 0) {
+      setBeatCount(beatIndex + 1);
+      animatePulse(state === "accent");
+    }
   }, [animatePulse, playTick]);
 
   const toggleMetronome = () => {

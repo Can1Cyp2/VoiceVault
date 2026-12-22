@@ -11,6 +11,13 @@ import {
 } from "react-native";
 import { supabase } from "../../util/supabase";
 import { useTheme } from "../../contexts/ThemeContext";
+import ResendConfirmation from "../../components/ResendConfirmation/ResendConfirmation";
+import {
+  describeAuthError,
+  isValidEmail,
+  normalizeEmail,
+  suggestEmailCorrection,
+} from "../../util/authEmail";
 
 // This component renders a modal for user signup with email and password fields:
 // handles user input, validates the password confirmation, and communicates with Supabase for account creation.
@@ -22,35 +29,132 @@ export default function SignupModal({ onClose }: { onClose: () => void }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
-  // Function to handle user signup:
-  // checks if the passwords match, then attempts to sign up the user using Supabase's auth API.
-  const handleSignup = async () => {
+  const [submitting, setSubmitting] = useState(false);
+  // Address waiting for the user to check it, before anything is sent
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  // Set once an account is created and a confirmation email has been requested
+  const [sentTo, setSentTo] = useState<string | null>(null);
+
+  // Creates the account, then shows the "check your email" step.
+  const submitSignup = async (address: string) => {
+    setSubmitting(true);
+    try {
+      const { session, error } = await supabase.auth.signUp({
+        email: address,
+        password,
+      });
+
+      if (error) {
+        Alert.alert("Signup Failed", describeAuthError(error));
+        return;
+      }
+
+      if (session) {
+        onClose(); // Email confirmation is switched off, so they're already logged in
+        return;
+      }
+
+      setSentTo(address);
+    } catch (err) {
+      console.error("Signup Error:", err);
+      Alert.alert("Error", "An error occurred. Please try again.");
+    } finally {
+      setSubmitting(false);
+      setReviewing(null);
+    }
+  };
+
+  // Checks the form before anything is emailed: a mistyped address means the
+  // user never gets their link, and the email bounces.
+  const handleSignup = () => {
+    const address = normalizeEmail(email);
+
+    if (!isValidEmail(address)) {
+      Alert.alert("Check Your Email", "Please enter a valid email address.");
+      return;
+    }
+    if (!password) {
+      Alert.alert("Password Required", "Please enter a password.");
+      return;
+    }
     if (password !== confirmPassword) {
       Alert.alert("Error", "Passwords do not match.");
       return;
     }
 
-    try {
-      const { user, session, error } = await supabase.auth.signUp({
-        email,
-        password,
-      });
-
-      if (error) {
-        Alert.alert("Signup Failed", error.message);
-        return;
-      }
-
-      Alert.alert(
-        "Success",
-        "Signup successful! Please check your email to confirm your account. You will get an email from "
-      );
-      onClose(); // Close the modal after successful signup
-    } catch (err) {
-      console.error("Signup Error:", err);
-      Alert.alert("An error occurred. Please try again.");
+    const suggestion = suggestEmailCorrection(address);
+    if (suggestion) {
+      Alert.alert("Check Your Email", `You entered ${address}. Did you mean ${suggestion}?`, [
+        { text: "Edit", style: "cancel" },
+        { text: "Keep mine", onPress: () => setReviewing(address) },
+        {
+          text: "Use suggestion",
+          onPress: () => {
+            setEmail(suggestion);
+            setReviewing(suggestion);
+          },
+        },
+      ]);
+      return;
     }
+
+    setReviewing(address);
   };
+
+  if (sentTo) {
+    return (
+      <View style={styles.overlay}>
+        <View style={styles.modal}>
+          <Text style={styles.title}>Check Your Email</Text>
+          <Text style={styles.message}>
+            To confirm your account, open the link we sent to:
+          </Text>
+          <Text style={[styles.message, styles.address]}>{sentTo}</Text>
+          <Text style={styles.message}>
+            Then come back and log in. If it doesn't arrive, check your spam folder. Already have
+            an account with this email? Just log in.
+          </Text>
+          <TouchableOpacity style={styles.button} onPress={onClose}>
+            <Text style={styles.buttonText}>Done</Text>
+          </TouchableOpacity>
+          <ResendConfirmation email={sentTo} justSent />
+          <TouchableOpacity onPress={() => setSentTo(null)}>
+            <Text style={styles.cancelText}>Wrong email? Change it</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  // Typos before the @ can't be detected, so ask the user to look.
+  if (reviewing) {
+    return (
+      <View style={styles.overlay}>
+        <View style={styles.modal}>
+          <Text style={styles.title}>Is this email right?</Text>
+          <Text style={[styles.message, styles.reviewAddress]}>{reviewing}</Text>
+          <Text style={styles.message}>
+            Check every letter and number. You'll need to open a link we send there.
+          </Text>
+          <TouchableOpacity
+            style={styles.button}
+            onPress={() => submitSignup(reviewing)}
+            disabled={submitting}
+            accessibilityRole="button"
+          >
+            <Text style={styles.buttonText}>{submitting ? "Signing Up..." : "Yes, send it"}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setReviewing(null)}
+            disabled={submitting}
+            accessibilityRole="button"
+          >
+            <Text style={styles.cancelText}>Edit</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.overlay}>
@@ -63,6 +167,9 @@ export default function SignupModal({ onClose }: { onClose: () => void }) {
           value={email}
           onChangeText={setEmail}
           keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
         />
         <TextInput
           style={styles.input}
@@ -80,8 +187,8 @@ export default function SignupModal({ onClose }: { onClose: () => void }) {
           onChangeText={setConfirmPassword}
           secureTextEntry
         />
-        <TouchableOpacity style={styles.button} onPress={handleSignup}>
-          <Text style={styles.buttonText}>Sign Up</Text>
+        <TouchableOpacity style={styles.button} onPress={handleSignup} disabled={submitting}>
+          <Text style={styles.buttonText}>{submitting ? "Signing Up..." : "Sign Up"}</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={onClose}>
           <Text style={styles.cancelText}>Cancel</Text>
@@ -132,6 +239,19 @@ const createStyles = (colors: typeof import('../../styles/theme').LightColors) =
     color: colors.buttonText,
     fontWeight: "bold",
     fontSize: 16,
+  },
+  message: {
+    color: colors.textPrimary,
+    fontSize: 16,
+    textAlign: "center",
+    marginBottom: 15,
+  },
+  address: {
+    fontWeight: "bold",
+  },
+  reviewAddress: {
+    fontSize: 22,
+    fontWeight: "bold",
   },
   cancelText: {
     color: colors.primary,

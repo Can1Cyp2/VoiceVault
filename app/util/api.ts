@@ -996,63 +996,107 @@ export const getFilteredSongsPage = async (
   }
 };
 
+// Supabase/PostgREST caps every response at 1000 rows (the project's
+// "max rows" setting), no matter what the query asks for. The songs table has
+// ~33k rows, so a plain `select("genre")` only ever sees the first 1000 rows -
+// which are clustered by artist, so the filter panel offered just one or two
+// genres ("Alternative", "African Music") and silently hid the rest. Reading
+// every row means paging through the table 1000 at a time.
+const DISTINCT_PAGE_SIZE = 1000;
+const DISTINCT_PARALLEL_PAGES = 6;
+
+/**
+ * Every distinct non-null value of one `songs` column, read live.
+ *
+ * Pages are fetched in small parallel batches (the first page also returns the
+ * total row count, so the page count is known up front). Throws on a failed
+ * page rather than returning a partial list: a half-read list would look
+ * exactly like the truncation bug this exists to fix.
+ */
+const fetchDistinctColumnValues = async (column: "genre" | "song_key"): Promise<string[]> => {
+  const fetchPage = async (page: number, withCount: boolean) => {
+    const from = page * DISTINCT_PAGE_SIZE;
+    const { data, error, count } = await supabase
+      .from("songs")
+      .select(column, withCount ? { count: "exact" } : undefined)
+      // Stable order, otherwise pages could overlap or skip rows.
+      .order("id", { ascending: true })
+      .not(column, "is", null)
+      .range(from, from + DISTINCT_PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    return { rows: (data ?? []) as unknown as Record<string, string | null>[], count };
+  };
+
+  const values = new Set<string>();
+  const collect = (rows: Record<string, string | null>[]) => {
+    for (const row of rows) {
+      const v = row[column];
+      if (v) values.add(v);
+    }
+  };
+
+  const first = await fetchPage(0, true);
+  collect(first.rows);
+
+  const totalPages = Math.ceil((first.count ?? first.rows.length) / DISTINCT_PAGE_SIZE);
+  for (let start = 1; start < totalPages; start += DISTINCT_PARALLEL_PAGES) {
+    const batch: Promise<{ rows: Record<string, string | null>[] }>[] = [];
+    for (let page = start; page < Math.min(start + DISTINCT_PARALLEL_PAGES, totalPages); page++) {
+      batch.push(fetchPage(page, false));
+    }
+    (await Promise.all(batch)).forEach((r) => collect(r.rows));
+  }
+  return Array.from(values);
+};
+
+// The lists only change when songs are added, so read each once per app
+// session instead of on every panel open. A failed read is not cached.
+let distinctGenresPromise: Promise<string[]> | null = null;
+let distinctKeysPromise: Promise<string[]> | null = null;
+
 // Admin/search: distinct, non-null genres actually present in the songs
 // table, sorted alphabetically. Never hardcoded - the set changes as songs
 // are added, so the filter panel must read it live.
-export const fetchDistinctGenres = async (): Promise<string[]> => {
-  try {
-    const { data, error } = await supabase
-      .from("songs")
-      .select("genre")
-      .not("genre", "is", null);
-    if (error) {
-      console.warn("Error fetching distinct genres:", error.message);
-      return [];
-    }
-    const set = new Set<string>();
-    for (const row of data || []) {
-      if (row.genre) set.add(row.genre);
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  } catch (err) {
-    console.warn("Error in fetchDistinctGenres:", err);
-    return [];
+export const fetchDistinctGenres = (): Promise<string[]> => {
+  if (!distinctGenresPromise) {
+    distinctGenresPromise = fetchDistinctColumnValues("genre")
+      .then((genres) => genres.sort((a, b) => a.localeCompare(b)))
+      .catch((err) => {
+        console.warn("Error in fetchDistinctGenres:", err);
+        distinctGenresPromise = null;
+        return [];
+      });
   }
+  return distinctGenresPromise;
 };
 
 // Same as fetchDistinctGenres, for the estimated musical key. Pulled live
 // rather than hardcoded from music theory's 24 possible keys, so the filter
 // list can never drift from what normalise_key() in RangeHarvester actually
 // writes (all-sharps, "Tonic mode" casing).
-export const fetchDistinctKeys = async (): Promise<string[]> => {
-  try {
-    const { data, error } = await supabase
-      .from("songs")
-      .select("song_key")
-      .not("song_key", "is", null);
-    if (error) {
-      console.warn("Error fetching distinct keys:", error.message);
-      return [];
-    }
-    const set = new Set<string>();
-    for (const row of data || []) {
-      if (row.song_key) set.add(row.song_key);
-    }
-    // Musical order (chromatic, major before relative minor) reads better
-    // than alphabetical for a list of keys.
-    const order = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    return Array.from(set).sort((a, b) => {
-      const [tonicA, modeA] = a.split(" ");
-      const [tonicB, modeB] = b.split(" ");
-      const iA = order.indexOf(tonicA);
-      const iB = order.indexOf(tonicB);
-      if (iA !== iB) return iA - iB;
-      return modeA.localeCompare(modeB);
-    });
-  } catch (err) {
-    console.warn("Error in fetchDistinctKeys:", err);
-    return [];
+export const fetchDistinctKeys = (): Promise<string[]> => {
+  if (!distinctKeysPromise) {
+    distinctKeysPromise = fetchDistinctColumnValues("song_key")
+      .then((keys) => {
+        // Musical order (chromatic, major before relative minor) reads better
+        // than alphabetical for a list of keys.
+        const order = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        return keys.sort((a, b) => {
+          const [tonicA, modeA] = a.split(" ");
+          const [tonicB, modeB] = b.split(" ");
+          const iA = order.indexOf(tonicA);
+          const iB = order.indexOf(tonicB);
+          if (iA !== iB) return iA - iB;
+          return (modeA ?? "").localeCompare(modeB ?? "");
+        });
+      })
+      .catch((err) => {
+        console.warn("Error in fetchDistinctKeys:", err);
+        distinctKeysPromise = null;
+        return [];
+      });
   }
+  return distinctKeysPromise;
 };
 
 // Fetch 50 random songs by selecting random song IDs

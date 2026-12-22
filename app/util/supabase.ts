@@ -5,8 +5,8 @@ import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 
 // Load environment variables
-const SUPABASE_URL = process.env.SUPABASE_URL || Constants.expoConfig?.extra?.SUPABASE_URL || '';
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || Constants.expoConfig?.extra?.SUPABASE_ANON_KEY || '';
+export const SUPABASE_URL = process.env.SUPABASE_URL || Constants.expoConfig?.extra?.SUPABASE_URL || '';
+export const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || Constants.expoConfig?.extra?.SUPABASE_ANON_KEY || '';
 
 console.log('Using SUPABASE_URL:', SUPABASE_URL);
 console.log('Using SUPABASE_ANON_KEY:', SUPABASE_ANON_KEY ? 'Set to a value' : 'Not Set');

@@ -16,8 +16,6 @@ export const checkAdminStatus = async () => {
       return { isAdmin: false, adminDetails: null };
     }
 
-    console.log('Checking admin status for user:', user.id);
-
     const { data, error } = await supabase.rpc('check_user_admin_status', {
       check_user_id: user.id,
     });
@@ -33,7 +31,6 @@ export const checkAdminStatus = async () => {
     const adminDetails = data?.[0] ?? null;
 
     if (isAdmin) {
-      console.log('Admin data found:', adminDetails);
       return { isAdmin: true, adminDetails };
     }
 

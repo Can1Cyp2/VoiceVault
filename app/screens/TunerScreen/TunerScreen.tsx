@@ -1,7 +1,7 @@
 // app/screens/TunerScreen/TunerScreen.tsx
 
 import React, { useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, Animated, Alert, Dimensions, ScrollView, Modal, Share, Platform } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, Animated, Alert, useWindowDimensions, ScrollView, Modal, Share, Platform } from "react-native";
 import type { ScrollViewInstance } from "react-native";
 import { useTheme } from "../../contexts/ThemeContext";
 import { Ionicons } from '@expo/vector-icons';
@@ -14,11 +14,10 @@ import {
   getNoteFrequency 
 } from "../../util/pitchDetection";
 import * as Sentry from '@sentry/react-native';
+import * as ScreenOrientation from "expo-screen-orientation";
 import Svg, { Line, Circle, Text as SvgText, Path } from 'react-native-svg';
 import { addPitchDebugEvent, buildPitchDebugReport, clearPitchDebugEvents } from "../../util/pitchDebug";
 import { useTunerDebugAccess } from "../../util/tunerDebugAccess";
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 type ViewMode = 'tuner' | 'graph' | 'piano';
 
@@ -32,7 +31,10 @@ interface PitchHistoryItem {
 export default function TunerScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  
+  // Live window width (not a module-level constant) so the swipe pages always
+  // match the real screen, even if the window size changes after load.
+  const { width: SCREEN_WIDTH } = useWindowDimensions();
+
   const [isListening, setIsListening] = useState(false);
   const [currentPitch, setCurrentPitch] = useState<PitchResult | null>(null);
   const [cents, setCents] = useState(0);
@@ -52,8 +54,21 @@ export default function TunerScreen() {
   useFocusEffect(
     useCallback(() => {
       refreshDebugAccess();
+      // The tuner is portrait-only: re-assert the lock whenever it is shown so a
+      // stray rotation (e.g. coming back from the landscape Piano) can't leave it sideways.
+      ScreenOrientation.lockAsync(
+        ScreenOrientation.OrientationLock.PORTRAIT_UP
+      ).catch(() => {});
     }, [refreshDebugAccess])
   );
+
+  // Keep the current page aligned if the width ever changes (paging offsets are width-based).
+  const viewModeRef = useRef<ViewMode>('tuner');
+  viewModeRef.current = viewMode;
+  useEffect(() => {
+    const index = ['tuner', 'graph', 'piano'].indexOf(viewModeRef.current);
+    scrollViewRef.current?.scrollTo({ x: index * SCREEN_WIDTH, animated: false });
+  }, [SCREEN_WIDTH]);
 
   // Cleanup on unmount
   useEffect(() => {
